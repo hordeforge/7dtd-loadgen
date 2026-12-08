@@ -5,7 +5,7 @@
 #
 # Every script here used to call `python3` straight from PATH, so the tool
 # behaved according to whatever the host had installed. .python-version and
-# uv.lock pin 3.11 and mypy analyses against that minor; a system 3.12 or
+# uv.lock pin 3.11 and ty analyses against that minor; a system 3.12 or
 # 3.13 python3 is a different stdlib, and a scenario catalog, telnet probe or
 # report renderer that reads the same JSON can then disagree with the gates
 # that passed. uv resolves the interpreter the lock file records, so the

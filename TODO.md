@@ -114,7 +114,7 @@ demand and honest client outcomes, not emulation of the complete game client.
   throttle + 127.x binds, empty-world AI spawn points, RWG warm-up.)
 - [x] Run `make selftest` and `make test` on a clean .NET 8 environment before a
   release. (CI: .github/workflows/ci.yml runs make test on ubuntu-latest with
-  dotnet 8.0.x + uv - includes lint (shellcheck, ruff, mypy), build,
+  dotnet 8.0.x + uv - includes lint (shellcheck, ruff, ty), build,
   self-test-join, the C# unit suite and the pytest gates. unittest target added
   2026-08-10; selftest folded into make test 2026-08-11.)
 

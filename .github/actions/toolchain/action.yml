@@ -34,7 +34,7 @@ runs:
         restore-keys: nuget-${{ runner.os }}-
     - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
       with:
-        # The dev extras (pytest, ruff, mypy) are re-downloaded per run
+        # The dev extras (pytest, ruff, ty) are re-downloaded per run
         # otherwise; uv keys the cache on uv.lock, which is committed.
         enable-cache: true
     # The Makefile pins LC_ALL/TZ for its own recipes; the steps that run

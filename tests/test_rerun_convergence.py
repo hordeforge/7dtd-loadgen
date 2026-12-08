@@ -183,7 +183,7 @@ def test_overlap_guard_passes_a_free_target_and_stops_at_sdk_check(tmp_path):
 BENCH = ROOT / "scripts" / "bench_stock.sh"
 
 
-def _bench_env(out: Path, force: str | None = None) -> dict[str, str]:
+def _bench_env(out: Path | str, force: str | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env["BENCH_OUT"] = str(out)
     if force is not None:

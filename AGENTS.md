@@ -76,7 +76,7 @@ Workspace root guide: [`hordeforge/.github` MODDING_BEST_PRACTICES.md](https://g
 ```bash
 make build
 make selftest          # in-process mock join + respawn; no dedicated required
-make test              # lint (shellcheck + ruff + mypy) + build + selftest
+make test              # lint (shellcheck + ruff + ty) + build + selftest
                        # + C# unit tests + pytest gates
 make dedicated-4k      # start RWG 4096 dedicated (POI/sleepers)
 make join              # join bots (defaults: port 26902, count 6)
@@ -117,7 +117,7 @@ Directory.Build.props  Shared C# build flags: LangVersion pin, PathMap, no
                        git queries at compile time (keeps artifacts
                        byte-identical across checkout paths)
 global.json            SDK pin: 8.0.x only (rollForward latestFeature)
-.python-version        Python pin: 3.11, the minor mypy analyses against
+.python-version        Python pin: 3.11, the minor ty analyses against
 src/LoadGen/       C# client (join, actions, death, respawn, telnet pressure)
 src/LoadGen.Tests/ C# unit tests (`make unittest`)
 scripts/           dedicated start + client/scenario/bench runners
@@ -128,7 +128,7 @@ tools/             report + comparison tooling
 Python test deps come from `uv.lock` (`make test` runs
 `uv run --locked --extra dev pytest`); do not bypass the lock with
 `uv run --with`. The interpreter is pinned by `.python-version` (3.11) and
-must stay the minor `[tool.mypy] python_version` analyses; `uv` resolves it,
+must stay the minor `[tool.ty.environment] python-version` analyses; `uv` resolves it,
 so a host with only a newer Python downloads the pinned one rather than
 silently running the gates elsewhere.
 
@@ -210,3 +210,7 @@ analysis, and engine cost/loop RE. This repo owns load generation and LiteNetLib
 it does not host stock-game RE docs or dumpers. When RE is needed, add it
 under `../7dtd-engine-research/` and link back. How to RE:
 [`../7dtd-engine-research/docs/meta/re-methodology.md`](../7dtd-engine-research/docs/meta/re-methodology.md).
+
+## Python type checking
+
+Use `ty` for local Python type checking. Run `uvx ty check` on the relevant paths from the project root, or `uv run ty check` if the project already pins `ty`.

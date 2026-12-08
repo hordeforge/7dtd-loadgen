@@ -55,7 +55,7 @@ help:
 	@echo "  make build               Build 7dtd-loadgen (GAME_DIR=<path> builds"
 	@echo "                           against a game install's LiteNetLib instead)"
 	@echo "  make lint                Static gates: shellcheck on scripts/, ruff +"
-	@echo "                           mypy on the Python tree (locked env)"
+	@echo "                           ty on the Python tree (locked env)"
 	@echo "  make selftest            In-process join + respawn CI gate"
 	@echo "  make unittest            C# unit tests (JoinStateMachine, RampDelay, JoinGate)"
 	@echo "  make unittest-one T=Pat  One C# test: class/method name substring"
@@ -179,7 +179,7 @@ unittest-one:
 endif
 
 # Static analysis gates. Shellcheck covers scripts/*.sh (preinstalled on the
-# CI runner image); ruff and mypy run inside the locked uv env so every machine
+# CI runner image); ruff and ty run inside the locked uv env so every machine
 # analyses with the exact pinned versions. All three fail the make test lane.
 # -x follows `source`d files so the helpers (python_env.sh, harness_lib.sh) are
 # analysed in their callers' context, not just on their own. Without it a
@@ -188,7 +188,7 @@ endif
 lint: doctor
 	shellcheck -x -P "$(SCRIPTS)" "$(SCRIPTS)"/*.sh
 	@cd "$(ROOT)" && uv run --locked --extra dev ruff check .
-	@cd "$(ROOT)" && uv run --locked --extra dev mypy
+	@cd "$(ROOT)" && uv run --locked --extra dev ty check
 
 # One Python gate without the full-suite noise: make pytest-one T=test_procs
 # (T matches any substring of a test name). Mirrors unittest-one for the C#

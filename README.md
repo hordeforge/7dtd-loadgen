@@ -32,7 +32,7 @@ whatever is missing. It does not look for a game install:
 |---|---|---|
 | .NET SDK | build, selftest, C# unit tests | 8.0.x (pinned in `global.json`) |
 | `shellcheck` | `make lint` on `scripts/*.sh` | any recent release |
-| `uv` + Python | pytest gates, ruff, mypy, and the interpreter every repo shell script runs its tools with (locked env from `uv.lock`) | Python >= 3.11 (`pyproject.toml`) |
+| `uv` + Python | pytest gates, ruff, ty, and the interpreter every repo shell script runs its tools with (locked env from `uv.lock`) | Python >= 3.11 (`pyproject.toml`) |
 | 7DTD dedicated server | live joins only | V3.4.0 |
 
 `make test` (the lane CI runs) needs all three tools; a game install is never

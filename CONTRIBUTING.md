@@ -14,7 +14,7 @@ DLL instead.
 
 ## Verify
 
-`make test` is the whole verification: lint (shellcheck, ruff, mypy), build,
+`make test` is the whole verification: lint (shellcheck, ruff, ty), build,
 self-test join, C# unit tests, and the pytest gates. CI runs exactly this
 command, so a green `make test` is what the PR check will report.
 
@@ -44,7 +44,7 @@ runs every ramp test.
 
 Python tests add tools/ and scripts to `sys.path` via `tests/conftest.py`, so a
 test can `import` a helper by its module name; there are no `__init__.py`
-files. Ruff and mypy run over `scripts`, `tools` and `tests` with
+files. Ruff and ty run over `scripts`, `tools` and `tests` with
 `line-length = 100`, matching `.editorconfig`.
 
 New scenarios go in `scripts/scenarios/` next to the existing ones and are

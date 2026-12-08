@@ -8,7 +8,7 @@ than as an unreproducible binary nobody notices until two machines disagree.
   - the checkout path cannot reach the emitted DLL/PDB (PathMap) and no git
     query can stamp SourceLink metadata into them
   - the SDK and the interpreter are pinned in-tree
-  - the interpreter .python-version names is the one mypy analyses against
+  - the interpreter .python-version names is the one ty analyses against
   - uv.lock stays stageable, so the pin survives a regeneration
 """
 
@@ -129,17 +129,17 @@ def test_repo_python_tools_run_on_the_pinned_interpreter():
                 )
 
 
-def test_interpreter_pin_matches_the_mypy_target():
+def test_interpreter_pin_matches_the_ty_target():
     """Gates run under `uv run`, so an unpinned interpreter means the tests
-    execute on whatever the host ships. .python-version and the mypy
+    execute on whatever the host ships. .python-version and the ty
     python_version are two views of one choice and must name the same minor."""
     pinned = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
     assert re.fullmatch(r"3\.\d+", pinned), f"unexpected .python-version: {pinned!r}"
 
     with open(ROOT / "pyproject.toml", "rb") as f:
         pyproject = tomllib.load(f)
-    assert pyproject["tool"]["mypy"]["python_version"] == pinned, (
-        "mypy analyses a different interpreter than the one the gates run on"
+    assert pyproject["tool"]["ty"]["environment"]["python-version"] == pinned, (
+        "ty analyses a different interpreter than the one the gates run on"
     )
     assert pyproject["project"]["requires-python"] == f">={pinned}", (
         "requires-python must admit the pinned interpreter"
