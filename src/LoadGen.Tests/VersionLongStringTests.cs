@@ -4,15 +4,15 @@ using Xunit;
 namespace SevenDTD.LoadGen.Tests;
 
 /// <summary>
-/// L12: PackageCodec.VersionLongString packs Minor as Major.(Minor/10).(Minor%10)
+/// PackageCodec.VersionLongString packs Minor as Major.(Minor/10).(Minor%10)
 /// for EGameReleaseType.V with Major &gt;= 3 (VersionInformation.LongStringNoBuild).
 ///
-/// LIMITATION: I could not source authoritative expected strings from a real
-/// VersionInformation build for the Minor &gt;= 10 cases, so those are not verified
-/// against a ground truth. Minor=1 -&gt; "V 3.0.1" is the one anchor documented in
-/// the codec (and already checked by --golden-wire). For Minor=10 and Minor=11 the
-/// tests assert the divisor logic actually distinguishes the three Minors, which is
-/// what the single existing Minor=1 test never exercised.
+/// The Minor &gt;= 10 strings here are not sourced from a real VersionInformation
+/// build: the live-observed accepted display forms are "V 3.0.1" and "V 3.1.0"
+/// (checked against a stock VersionAuthorizer). The current pin, V3.4.0 (b10),
+/// derives "V 3.4.0" from the shipped Constants..cctor IL; a live V3.4.0 join on
+/// 2026-11-05 accepted it. The Minor=11 case asserts that the divisor logic
+/// separates the three Minors, not a captured value.
 /// </summary>
 public sealed class VersionLongStringTests
 {
@@ -40,12 +40,13 @@ public sealed class VersionLongStringTests
     [Fact]
     public void Minor10_And_11_FollowDocumentedDivisorLayout()
     {
-        // Derived from the documented Major.(Minor/10).(Minor%10) packing, not from
-        // a real VersionInformation build (see class LIMITATION note).
+        // Derived from the documented Major.(Minor/10).(Minor%10) packing, not
+        // from a real VersionInformation build (see the class note).
         Assert.Equal("V 3.1.0", PackageCodec.VersionLongString(new PackageCodec.VersionInfo(1, 3, 10, 0)));
         Assert.Equal("V 3.1.1", PackageCodec.VersionLongString(new PackageCodec.VersionInfo(1, 3, 11, 0)));
-        // V3.2.0 pin: Minor 20 packs to the display form the login gate accepts.
-        Assert.Equal("V 3.2.0", PackageCodec.VersionLongString(new PackageCodec.VersionInfo(1, 3, 20, 10)));
+        // V3.4.0 (b10) pin: Minor 40 packs to the display form the login gate
+        // compares (Constants..cctor builds (1, 3, 40, 10)).
+        Assert.Equal("V 3.4.0", PackageCodec.VersionLongString(new PackageCodec.VersionInfo(1, 3, 40, 10)));
     }
 
     [Fact]

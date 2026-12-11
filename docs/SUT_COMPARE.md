@@ -64,10 +64,14 @@ Scenario knobs come from `scripts/scenarios/sut.json` (count / actions /
 timeoutMs); explicitly-set env vars (`COMPARE_COUNT`, `COMPARE_ACTIONS`,
 `COMPARE_TIMEOUT_MS`) win over the catalog. Both servers get the same client
 knobs and the same game options: the stock side runs
-`start_dedicated_prefab.sh` with `serverconfig_loadgen.xml`; zdtd boots with a
-serverconfig matching the stock run's live values (day 60/18, max zombies 16,
-difficulty 1, moves 2/3, 64 slots) plus `--admin-port` for the stock-shaped
-telnet console.
+`start_dedicated_prefab.sh` with `serverconfig_loadgen.xml` (max zombies 16,
+difficulty 1, moves 2/3, 64 slots, day lengths overridden to 40/12); zdtd
+boots with a per-scenario serverconfig carrying the same values plus
+`--admin-port` for the stock-shaped telnet console. The one game option the two
+sides do not share is the day length: the zdtd template keeps the 60/18 of
+`serverconfig_loadgen.xml` that the stock start script overrides, so the
+clock-rate axis compares differently configured servers and is triage material,
+not a like-for-like measurement.
 
 ## Observable surface (per run, `surface.json`)
 
@@ -78,7 +82,7 @@ telnet console.
 | server banner | telnet greeting | max players, difficulty, world, game name; mismatches are findings |
 | day/time + clock rate | telnet gettime (twice) | rate = game-min per real-sec over the snapshot window; comparable across boot-time offsets |
 | entity counts | telnet listents | total / alive / per-type breakdown |
-| player counts | telnet listplayers | players connected at snapshot time |
+| player counts | telnet listplayers | players connected at snapshot time; no per-player row is kept |
 | gamestats | telnet getgamestat | compared on shared names; stock-only stats reported |
 | save files | userdata/Saves vs world/ | presence + sizes; formats differ by design |
 
@@ -86,7 +90,66 @@ The snapshot is taken while the client is connected (the harness waits for the
 loadgen `JOINED entity=` line, written the moment the bot enters the game
 world; the session-end `PASS joined` summary is too late).
 
+## Player identities in run artifacts
+
+A dedicated server is shared infrastructure, so a real player can connect to a
+lab session, and the session runs on the operator's own machine. Two rules
+keep the identifiers out of the kept evidence:
+
+- `tools/sut_telnet.py` writes the transcript with each player name replaced by
+  a session-stable pseudonym (`player-1`, `player-2`, ...) and `pltfmid`,
+  `crossid`, `ip` and the greeting's `Server IP` replaced by `redacted`. Row
+  shape, row counts, entity classes and the rest of the banner stay, so every
+  axis above is unchanged. A name is player-typed free text, so it can hold the
+  delimiter that ends its own field (`name=`, `, pos=`, a quote); the redactor
+  ends a name at the last terminator on the line, and taking the first one
+  leaves the rest of a person's name in the kept transcript.
+- The stock server relays its own connect and disconnect log into the session,
+  so the identity also arrives as `PlayerName='...'` / `PltfmId='...'` /
+  `CrossId='...'` / `OwnerID='...'` on a lifecycle line, in the same unquoted
+  form (`PlayerName=...`, `CrossId=...`) where the build relays it bare, as the
+  connecting address in `LiteNetLib: Client connect from: <addr>:<port>`, and
+  as a bare platform id in a command echo. The driver masks all of them too; a
+  name keeps the session pseudonym, so the line still correlates with the rows
+  it belongs to.
+- `tools/sut_capture.py` keeps the player count only; it never copies a
+  name or an entity id into `surface.json`, and it masks `Server IP` again on
+  the way in, so a transcript captured before that rule (or by another tool)
+  still cannot put a host address into a kept surface.
+
+The lab machine's account name is the other identifier the evidence carried: a
+boot line from either server holds the server's absolute paths, so the kept
+`surface.json`, `diff.json` and `REPORT.md` held `/home/<user>/...` for whoever
+ran the session. `tools/sut_capture.py` masks the home-directory component of
+every boot line. The rest of the path stays, so a boot line still says which
+data root the run used, and a stock-vs-zdtd difference between two boot lines
+is still a difference.
+
+## Console commands in the snapshot driver
+
+`tools/sut_telnet.py` is a health probe as well as a snapshot capture, and the
+harness re-runs it on every probe, so any world-changing command it sends is
+sent again on each pass. It therefore refuses the mutating console verbs
+(`spawnentity`, `givexp`, `giveitem`, `kick`, `kickall`, `ban`, `save`, `time`,
+`exec`, ...) before the console socket is opened, and reports exit 2 naming the
+commands it dropped. `--allow-mutating` is the opt-in for a run that really
+means to apply them; the profiling lanes that spawn entities do not use this
+driver.
+
+The client log follows the same rule for chat: `CHAT chars=<n>` and
+`DEATH ... via=chat chars=<n>` record that a message arrived and how long it
+was, never the text, which is player-typed free text plus the names the server
+puts in death messages.
+
 ## Status semantics
+
+`diff.json` stamps `schema: 7dtd.loadgen.diff.v1`, the same versioned id the
+other evidence files carry. `ran` and `missing` always name sides as a list,
+including the one-sided case, so one field has one shape for every reader.
+`consolidated_report.py` reads a diff written before the id was stamped
+(no `schema` key, sides as a bare string) as v1, and lists a diff stamped with
+any other id as UNREADABLE rather than scoring it with the wrong field
+meanings.
 
 - Both sides ran -> `compared: true` in diff.json, findings list every axis
   delta.
@@ -94,6 +157,13 @@ world; the session-end `PASS joined` summary is too late).
   never reported as compared on one side's data alone. A missing capability
   (e.g. a command the server lacks) shows as `unknownCommands` / a missing
   stat, recorded not faked.
+- Both sides, different invocations -> `compared: false`, `stale: true`, and
+  the ledger classes the scenario STALE. Each `compare_sut.sh` run stamps a
+  `runId` into both sides' `run-meta.json`, so a one-sided rerun
+  (`--sut stock` over an earlier `--sut all`) is visible rather than diffed:
+  that pair measures one server today against the other whenever it last ran,
+  and every "finding" would be an artifact of the rerun. Re-run `--sut all`
+  to get a comparison.
 
 ## Findings so far (join-probe + wander-2bot, 2026-08-12)
 
@@ -112,7 +182,7 @@ world; the session-end `PASS joined` summary is too late).
 normalization, clock-rate derivation, bracket-format listents rows, NOT
 COMPARED path, gamestats comparison, stock apmStock extraction + report
 rendering. `tests/test_consolidated_report.py` covers the consolidated
-overview classification (CLEAN / DELTAS / ONE-SIDE) from synthetic evidence.
+overview classification (CLEAN / DELTAS / ONE-SIDE / UNREADABLE) from synthetic evidence.
 Both run in `make test` (no servers required).
 
 ## Evidence dirs and world tagging
@@ -154,7 +224,9 @@ so an evidence dir always names exactly what was compared.
 (`workspace/comparison/CONSOLIDATED.md` + `.json`): every loadgen scenario
 (per-scenario `diff.json`) and every playtest suite
 (`../7dtd-playtest/workspace/comparison-playtest/*/playtest-compare.json`),
-classified CLEAN / DELTAS / ONE-SIDE. It is computed, never hand-maintained,
+classified CLEAN / DELTAS / ONE-SIDE / STALE / UNREADABLE (evidence present
+but not parseable, which is listed rather than dropped; STALE = both sides
+hold evidence from different invocations). It is computed, never hand-maintained,
 so the view cannot drift from the runs. The hand-written summary below is the
 triage record behind those rows.
 

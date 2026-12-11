@@ -17,6 +17,40 @@
 #   RE_WORLD_NAME=RWG RE_WORLD_GEN_SIZE=4096 RE_WORLD_GEN_SEED=botpoi4k ./scripts/start_dedicated_prefab.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Answered before anything else: this script stops the running dedicated,
+# quarantines mods and boots a server, so a `--help` that fell through would
+# kill the operator's server. The world is configured by the RE_* environment
+# variables, so the flag list is the only argument surface.
+usage() {
+  cat <<EOF
+Usage: $0
+
+Start a stock 7DTD dedicated on a prefab world (bots' POI/sleeper pressure).
+Everything is configured by the environment:
+
+  RE_WORLD_NAME       stock world to run: RWG (default, generated),
+                      Pregen06k01, Navezgane, ...
+  RE_WORLD_GEN_SIZE   RWG map size, default 4096
+  RE_WORLD_GEN_SEED   RWG seed, default botpoi4k
+  RE_GAME_NAME        save name, default BotPoi_<world>_<size>
+  RE_SERVER_MAX_PLAYERS  ServerMaxPlayerCount, default 64
+  RE_DEDICATED_USERDATA  server userdata, default ~/.cache/7dtd-loadgen
+  SEVENDTD_SERVER_DIR     dedicated install, default the Steam library
+
+Flags: -h, --help print this text.
+EOF
+}
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  "") ;;
+  *) echo "ERROR: $0 takes no arguments, got '$1' (see --help)" >&2; exit 2 ;;
+esac
+
+# shellcheck source=scripts/python_env.sh
+source "$ROOT/scripts/python_env.sh"
+# shellcheck source=scripts/harness_lib.sh
+source "$ROOT/scripts/harness_lib.sh"
 DS_DIR="${SEVENDTD_SERVER_DIR:-$HOME/.local/share/Steam/steamapps/common/7 Days to Die Dedicated Server}"
 USERDATA="${RE_DEDICATED_USERDATA:-$HOME/.cache/7dtd-loadgen}"
 # RWG = generate; otherwise must exist under Data/Worlds/
@@ -51,6 +85,30 @@ CONFIG_SRC="$ROOT/scripts/serverconfig_loadgen.xml"
 # SANDBOX_ROOT at the checkout when it does not sit beside this repo.
 SANDBOX_ROOT="${SANDBOX_ROOT:-$ROOT/../7dtd-sandbox}"
 SBCONFIG="$SANDBOX_ROOT/scripts/sbconfig.py"
+
+# Rerun safety, taken before every other check and every mutating step below. Everything after
+# this point overwrites shared state: platform.cfg is rewritten, the RealEarth
+# mod is quarantined, and `pkill -x 7DaysToDieServe` stops whatever dedicated is
+# running. A second execution of this script therefore does not re-apply its
+# own effects, it destroys the first execution's: the server a bench lap or a
+# comparison is measuring dies mid-run and both report numbers from a world
+# neither measured. That is the same hazard AGENTS.md rule 10 records for the
+# cohort and the two Python profiles, and this boot is the step that performs
+# it, so it is the step that must refuse.
+#
+# The lock is the one run_loadgen.sh and scripts/runlock.py already contend
+# for (same file name, same tag), keyed on the LiteNet data port the bots join
+# (ServerPort + 2, the convention the runners' port defaults encode), so a
+# boot here excludes a shell-launched cohort and a Python profile, and they
+# exclude it. LOADGEN_ALLOW_OVERLAP=1 is the documented opt-out, and it is how
+# a caller that already holds the lock itself (bloodmoon_profile,
+# capacity_sweep) reaches this boot without deadlocking against its own lock.
+JOIN_PORT="$(sed -n 's/.*name="ServerPort" value="\([0-9]*\)".*/\1/p' "$CONFIG_SRC" | head -1)"
+JOIN_PORT="${JOIN_PORT:-26900}"
+JOIN_PORT=$((JOIN_PORT + 2))
+LOCK_HOST="${RE_LOCK_HOST:-127.0.0.1}"
+acquire_run_lock "$LOCK_HOST" "$JOIN_PORT" 9 "dedicated boot"
+
 if [[ ! -f "$SBCONFIG" ]]; then
   echo "ERROR: serverconfig renderer not found: $SBCONFIG (set SANDBOX_ROOT)" >&2
   exit 1
@@ -139,6 +197,9 @@ if [[ -f "$SERVERADMIN_SEED" ]] && ! grep -q 'name="admin"' "$SERVERADMIN" 2>/de
   # identities stay local: export RE_ADMIN_STEAM_ID64 / RE_ADMIN_EOS_ID to have
   # your own ids substituted into the seeded copy (never written back to the repo).
   cp "$SERVERADMIN_SEED" "$SERVERADMIN"
+  # Credential file: the webuser password hash must not be world-readable on a
+  # shared host, and the default umask (022) would leave it at 644.
+  chmod 600 "$SERVERADMIN"
   if [[ "${RE_ADMIN_STEAM_ID64:-}" =~ ^[0-9]{17}$ ]]; then
     sed -i "s/76561198000000001/${RE_ADMIN_STEAM_ID64}/g" "$SERVERADMIN"
   fi
@@ -154,7 +215,7 @@ if [[ -f "$SERVERADMIN_SEED" ]] && ! grep -q 'name="admin"' "$SERVERADMIN" 2>/de
     # ps-visible (same rule that keeps LOADGEN_KEY / LOADGEN_TELNET_PASSWORD
     # out of argv). The hashing helper is a proper script file.
     WEB_HASH="$(RE_ADMIN_WEB_PASSWORD="$RE_ADMIN_WEB_PASSWORD" \
-      python3 "$ROOT/scripts/webdash_password_hash.py")"
+      run_python "$ROOT/scripts/webdash_password_hash.py")"
     sed -i "s|pass=\"ISMvKXpXpadDiUoOSoAfww==\"|pass=\"${WEB_HASH}\"|" "$SERVERADMIN"
     unset WEB_HASH RE_ADMIN_WEB_PASSWORD
     WEB_NOTE="webuser pass from RE_ADMIN_WEB_PASSWORD"
@@ -192,13 +253,25 @@ python3 "$SBCONFIG" render \
   --set "DayLightLength=12" \
   --set "BuildCreate=false" \
   --set "DynamicMeshEnabled=$DYNAMIC_MESH"
+# The rendered config carries TelnetPassword: keep it owner-readable only.
+chmod 600 "$TMPCFG"
 
-LOG="$USERDATA/server_prefab_${WORLD_NAME}_${WORLD_GEN_SIZE}_$(date +%Y-%m-%d__%H-%M-%S).txt"
+# UTC stamp: a local stamp repeats across a fall-back transition, so two starts
+# an hour apart could resolve to the same log file and the second -logfile write
+# truncates the first run's evidence. The UTC form also sorts lexicographically.
+LOG="$USERDATA/server_prefab_${WORLD_NAME}_${WORLD_GEN_SIZE}_$(date -u +%Y%m%dT%H%M%SZ).txt"
 echo "$LOG" >"$USERDATA/dedicated.logpath"
 echo "Log: $LOG"
 echo "Note: first RWG boot generates the 4k world (can take several minutes)."
 
 cd "$DS_DIR"
+# The lock has done its job: every destructive step above is done, and the
+# dedicated is the only thing left that must not be duplicated. Releasing it
+# here is what lets the cohort this server exists to load take the same lock
+# seconds later. Holding it across the launch would make RE_DEDICATED_FOREGROUND=1
+# (the mode that never returns) exclude every join against its own server for
+# as long as the server runs.
+release_run_lock 9
 if [[ "${RE_DEDICATED_FOREGROUND:-0}" == "1" ]]; then
   echo "starting in foreground (RE_DEDICATED_FOREGROUND=1)"
   exec ./7DaysToDieServer.x86_64 \
@@ -214,14 +287,20 @@ nohup ./7DaysToDieServer.x86_64 \
 echo $! >"$USERDATA/dedicated.pid"
 echo "started pid=$(cat "$USERDATA/dedicated.pid")"
 
-# RWG gen can take a while; allow up to ~10 min
+# RWG gen can take a while; allow up to ~10 min of sleeping. The loop's real
+# cost is the sleep plus a grep over a log that grows to hundreds of MB, so the
+# iteration count is not a duration: on a loaded host 300 rounds take far longer
+# than 600s, and a message reading "60 * 2s" sent the operator looking for a
+# 2-minute boot that had already run for ten. Every message below reports the
+# measured elapsed time instead.
 ready=0
+ready_start=$SECONDS
 for i in $(seq 1 300); do
   # grep, not rg: on hosts without ripgrep an rg-based ready probe never
   # matches (false "timeout waiting for StartGame", then kills a healthy
   # server) and the progress rg -n below aborts under pipefail.
   if grep -q "StartGame done" "$LOG" 2>/dev/null; then
-    echo "Server ready ($i * 2s)"
+    echo "Server ready after $(( SECONDS - ready_start ))s"
     grep -En "GameWorld|GameName|WorldGen|EnemySpawnMode|StartGame done|createWorld|Generating|RWG" "$LOG" 2>/dev/null | head -40 || true
     ready=1
     break
@@ -233,13 +312,13 @@ for i in $(seq 1 300); do
   fi
   # progress crumbs during long RWG gen
   if (( i % 15 == 0 )); then
-    echo "… still waiting (${i}*2s); last log lines:"
+    echo "… still waiting ($(( SECONDS - ready_start ))s); last log lines:"
     tail -3 "$LOG" 2>/dev/null || true
   fi
   sleep 2
 done
 if [[ "$ready" != "1" ]]; then
-  echo "ERROR: timeout waiting for StartGame" >&2
+  echo "ERROR: timeout waiting for StartGame after $(( SECONDS - ready_start ))s" >&2
   tail -60 "$LOG" || true
   # A half-booted server still holds the game + telnet ports and loads the
   # host; this script owns it, so stop it instead of orphaning it.

@@ -3,8 +3,10 @@
 #
 # Runs the same client scenario against the stock dedicated server and/or
 # zdtd, captures the observable surface per run (server log, loadgen outcome,
-# telnet snapshot, save-file inventory), and in --sut all mode diffs the two
-# runs into a machine-readable report via tools/sut_report.py.
+# telnet snapshot, save-file inventory), and diffs the two runs into a
+# machine-readable report via tools/sut_report.py. The report is regenerated on
+# every run, including a one-sided --sut stock|zdtd, which then reads NOT
+# COMPARED rather than keeping a stale both-sides diff.
 #
 #   ./scripts/compare_sut.sh --scenario join-probe --sut all
 #   ./scripts/compare_sut.sh --scenario join-probe --sut zdtd
@@ -15,12 +17,24 @@
 # artifact vs known divergence), never a pass to fake.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/python_env.sh
+source "$ROOT/scripts/python_env.sh"
+source "$ROOT/scripts/harness_lib.sh"
 # Safehouse owns the serverconfig renderer for the whole workspace.
 SANDBOX_ROOT="${SANDBOX_ROOT:-$ROOT/../7dtd-sandbox}"
 SBCONFIG="$SANDBOX_ROOT/scripts/sbconfig.py"
 OUT_ROOT="${COMPARE_OUT:-$ROOT/workspace/comparison}"
 SCENARIO_ID=""
 SUTS=""
+# Each run dir under OUT_ROOT is replaced before the scenario boots and
+# COMPARE_OUT is caller-supplied, so a value like / would have its children
+# deleted. Require an evidence root at least two levels deep.
+out_slashes="${OUT_ROOT//[^\/]/}"
+if [[ -z "${OUT_ROOT// }" ]] || (( ${#out_slashes} < 2 )); then
+  echo "ERROR: COMPARE_OUT must name an evidence dir at least two levels deep" >&2
+  echo "       (default workspace/comparison); got '$OUT_ROOT'" >&2
+  exit 2
+fi
 
 # A harness that is killed mid-run (SIGTERM/SIGINT) must not leave the booted
 # server behind: the next run's pkill would otherwise kill an unrelated
@@ -34,10 +48,16 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# A value flag with nothing after it reads `$2`, and under `set -u` that aborts
+# with a bash "unbound variable" message and exit 1: an internal shell error
+# instead of the missing argument. Every value flag routes through here.
+need_value() { [[ -n "$2" ]] || { echo "ERROR: $1 needs a value" >&2; exit 2; }; }
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --scenario) SCENARIO_ID="$2"; shift 2 ;;
+    --scenario) need_value --scenario "${2+set}"; SCENARIO_ID="$2"; shift 2 ;;
     --sut)
+      need_value --sut "${2+set}"
       case "$2" in
         stock) SUTS="stock" ;;
         zdtd) SUTS="zdtd" ;;
@@ -45,9 +65,9 @@ while [[ $# -gt 0 ]]; do
         *) echo "ERROR: --sut must be stock|zdtd|all" >&2; exit 2 ;;
       esac
       shift 2 ;;
-    --world) WORLD_NAME="$2"; shift 2 ;;
+    --world) need_value --world "${2+set}"; WORLD_NAME="$2"; shift 2 ;;
     --list)
-      python3 "$ROOT/scripts/sut_catalog.py" list
+      run_python "$ROOT/scripts/sut_catalog.py" list
       exit 0 ;;
     -h|--help)
       echo "Usage: $0 --scenario <id> --sut stock|zdtd|all [client envs]"
@@ -82,11 +102,13 @@ fi
 # defaults. The catalog is scripts/scenarios/sut.json. Resolution must fail
 # loudly: a typo'd id used to resolve to empty fields and silently ran the
 # default workload against both servers for minutes under the wrong name.
-if ! catalog_row="$(python3 "$ROOT/scripts/sut_catalog.py" get "$SCENARIO_ID")"; then
+if ! catalog_row="$(run_python "$ROOT/scripts/sut_catalog.py" get "$SCENARIO_ID")"; then
   echo "ERROR: scenario '$SCENARIO_ID' not resolvable from scripts/scenarios/sut.json (try --list)" >&2
   exit 1
 fi
-read -r CAT_COUNT CAT_ACTIONS CAT_TIMEOUT CAT_SPAWN_ENT CAT_SPAWN_PER CAT_SPAWN_EVERY CAT_SNAPSHOT_DELAY <<<"$catalog_row"
+# Pipe-separated so an omitted middle field stays an empty column instead of
+# collapsing and shifting every field after it (tab is IFS whitespace to bash).
+IFS='|' read -r CAT_COUNT CAT_ACTIONS CAT_TIMEOUT CAT_SPAWN_ENT CAT_SPAWN_PER CAT_SPAWN_EVERY CAT_SNAPSHOT_DELAY <<<"$catalog_row"
 COUNT="${COMPARE_COUNT:-${CAT_COUNT:-1}}"
 ACTIONS="${COMPARE_ACTIONS:-${CAT_ACTIONS:-0}}"
 TIMEOUT_MS="${COMPARE_TIMEOUT_MS:-${CAT_TIMEOUT:-60000}}"
@@ -98,6 +120,44 @@ SPAWN_EVERY_MS="${COMPARE_SPAWN_EVERY_MS:-${CAT_SPAWN_EVERY:-}}"
 SNAPSHOT_DELAY_MS="${COMPARE_SNAPSHOT_DELAY_MS:-${CAT_SNAPSHOT_DELAY:-0}}"
 WORLD_NAME="${WORLD_NAME:-${COMPARE_WORLD:-Navezgane}}"
 HOST="${COMPARE_HOST:-127.0.0.1}"
+
+# Free-text knobs reach run-meta.json below and the client command line. A
+# quote or backslash there breaks the JSON the report tools parse, so accept
+# only the shapes a host, a port, and an entity class can take.
+if [[ ! "$HOST" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "ERROR: COMPARE_HOST must match [A-Za-z0-9._:-]+ (got '$HOST')" >&2
+  exit 2
+fi
+if [[ -n "$SPAWN_ENTITY" && ! "$SPAWN_ENTITY" =~ ^[A-Za-z0-9._,-]+$ ]]; then
+  echo "ERROR: spawn entity list must match [A-Za-z0-9._,-]+ (got '$SPAWN_ENTITY')" >&2
+  exit 2
+fi
+# The world name reaches an rm -rf'd evidence path below: SCENARIO_DIR is
+# "$OUT_ROOT/<id>-${WORLD_NAME,,}" for any non-default world, and its children
+# are deleted per run. Without this a COMPARE_WORLD of "../../.." retargets the
+# delete outside OUT_ROOT. A stock or RealEarth world name is a bare identifier
+# (Navezgane, Pregen06k01, RWG, RealEarth_H500), so reject separators, dots and
+# whitespace rather than sanitizing a value nothing legitimate needs.
+if [[ ! "$WORLD_NAME" =~ ^[A-Za-z0-9_-]+$ ]]; then
+  echo "ERROR: world must match [A-Za-z0-9_-]+ (got '$WORLD_NAME')" >&2
+  exit 2
+fi
+for numeric in "$COUNT" "$ACTIONS" "$TIMEOUT_MS" "$SNAPSHOT_DELAY_MS"; do
+  if [[ ! "$numeric" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: workload knobs must be non-negative integers (got '$numeric')" >&2
+    exit 2
+  fi
+done
+# The spawn-pressure knobs are optional: an empty value means "do not forward
+# this knob" and is what every catalog row without spawn pressure carries.
+# Validating them as required rejected the empty string, so the default
+# scenario (join-probe) exited 2 before either server booted.
+for optional in "$SPAWN_PER_PLAYER" "$SPAWN_EVERY_MS"; do
+  if [[ -n "$optional" && ! "$optional" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: workload knobs must be non-negative integers (got '$optional')" >&2
+    exit 2
+  fi
+done
 # Stock-side cost axis via the sibling 7dtd-server-apm tool (bridge must be installed
 # in the stock dedicated server; see ../7dtd-server-apm). COMPARE_APM=0 disables;
 # COMPARE_APM_SECONDS sizes the window (default 30s, aligned with the telnet
@@ -117,7 +177,39 @@ TELNET_PASSWORD="${COMPARE_TELNET_PASSWORD:-retest}"
 TELNET_PORT_STOCK="${COMPARE_TELNET_PORT_STOCK:-8081}"
 TELNET_PORT_ZDTD="${COMPARE_TELNET_PORT_ZDTD:-8082}"
 
+# Overlap guard (rerun safety), held for the WHOLE comparison rather than
+# around each boot. Both sides start with a step a second comparison would
+# undo: the stock side's start_dedicated_prefab.sh opens with
+# `pkill -x 7DaysToDieServe` and the zdtd side binds the same 27120/8082 pair,
+# and both sides rm -rf and rewrite the same evidence dir. A lock released when
+# the server comes up only excludes a second BOOT; the first run's server then
+# dies mid-measurement and both report numbers from a world neither measured.
+# Same lock file, tag and exit code as run_loadgen.sh and scripts/runlock.py, so
+# a comparison and a cohort or a Python profile exclude each other. The lanes
+# this script starts itself pass LOADGEN_ALLOW_OVERLAP=1 below: the lock is
+# already held here, and they would otherwise refuse their own parent.
+#   fd 9 = stock join port, fd 8 = zdtd join port (one lock per side, both held)
+# Bots speak LiteNetLib, so both are the server port + 2.
+STOCK_SERVER_PORT="$(sed -n 's/.*name="ServerPort" value="\([0-9]*\)".*/\1/p' \
+  "$ROOT/scripts/serverconfig_loadgen.xml" | head -1)"
+STOCK_SERVER_PORT="${STOCK_SERVER_PORT:-26900}"
+ZDTD_SERVER_PORT="${RE_SUT_PORT:-27120}"
+case "$SUTS" in
+  *stock*) acquire_run_lock "$HOST" "$((STOCK_SERVER_PORT + 2))" 9 "comparison" ;;
+esac
+case "$SUTS" in
+  *zdtd*) acquire_run_lock "$HOST" "$((ZDTD_SERVER_PORT + 2))" 8 "comparison" ;;
+esac
+
 echo "=== compare scenario '$SCENARIO_ID' on: $SUTS (count=$COUNT actions=$ACTIONS) ==="
+
+# One id per invocation, stamped into every side's run-meta.json. A comparison
+# is only meaningful between two runs of the SAME invocation: a one-sided rerun
+# (`--sut stock`) replaces that side and leaves the other side's evidence from
+# an earlier invocation on disk, and diffing the two measures a stock run from
+# today against a zdtd run from whenever it last ran. sut_report.py refuses a
+# pair whose ids differ rather than publishing that as a comparison.
+RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 
 # Evidence must never silently clobber: a non-default world writes to a
 # world-tagged dir (join-fast + Pregen08k01 -> join-fast-pregen08k01), unless
@@ -130,15 +222,10 @@ WORLD_TAG="${WORLD_NAME,,}"
 # <out>/<scenario>-<world> directly (NOT nested an extra level deeper), so the
 # documented path holds and consolidated_report's one-level diff.json walk
 # still sees the world-matrix runs.
-SCENARIO_DIR=""
-if [[ -n "$WORLD_TAG" && "$WORLD_TAG" != "navezgane" ]]; then
-  if [[ "$SCENARIO_ID" != *"-${WORLD_TAG}" ]]; then
-    echo "note: world '$WORLD_NAME' is not the default - evidence goes to ${SCENARIO_ID}-${WORLD_TAG}"
-    SCENARIO_DIR="$OUT_ROOT/${SCENARIO_ID}-${WORLD_TAG}"
-  fi
-fi
-if [[ -z "$SCENARIO_DIR" ]]; then
-  SCENARIO_DIR="$OUT_ROOT/$SCENARIO_ID"
+SCENARIO_DIR="$OUT_ROOT/$SCENARIO_ID"
+if [[ -n "$WORLD_TAG" && "$WORLD_TAG" != "navezgane" && "$SCENARIO_ID" != *"-${WORLD_TAG}" ]]; then
+  echo "note: world '$WORLD_NAME' is not the default - evidence goes to ${SCENARIO_ID}-${WORLD_TAG}"
+  SCENARIO_DIR="$OUT_ROOT/${SCENARIO_ID}-${WORLD_TAG}"
 fi
 
 # Sanity: a scenario id that already encodes a world must agree with it.
@@ -161,9 +248,8 @@ for sut in $SUTS; do
       # game client's "Connect to IP" port; a bot connect there fails.
       # POSIX sed, not GNU-grep -oP: busybox/BSD grep have no -P, and losing
       # this lookup would silently fall back to the stale default port below.
-      STOCK_SERVER_PORT="$(sed -n 's/.*name="ServerPort" value="\([0-9]*\)".*/\1/p' \
-        "$ROOT/scripts/serverconfig_loadgen.xml" | head -1)"
-      STOCK_SERVER_PORT="${STOCK_SERVER_PORT:-26900}"
+      # STOCK_SERVER_PORT is resolved once at the top, where the overlap lock
+      # is keyed on the same port.
       # Admin console must actually bind: without it every telnet axis is a
       # silent phantom. Fail loudly when the port is already taken.
       TELNET_PORT="$TELNET_PORT_STOCK"
@@ -175,13 +261,18 @@ for sut in $SUTS; do
       RE_WORLD_NAME="$WORLD_NAME" RE_GAME_NAME="${SCENARIO_ID}_stock" \
         RE_DEDICATED_USERDATA="$USERDATA" RE_MAX_ZOMBIES=16 \
         RE_TELNET_PORT="$TELNET_PORT" \
+        LOADGEN_ALLOW_OVERLAP=1 \
         bash "$ROOT/scripts/start_dedicated_prefab.sh" >"$run_dir/boot.log" 2>&1 &
+      BOOT_PID=$!
       # Arm the cleanup trap BEFORE the ready wait: the boot script writes the
       # pidfile seconds in, and a timeout/Ctrl-C during boot must still reap the
       # half-booted server instead of orphaning it with the ports held.
       PIDFILE="$USERDATA/dedicated.pid"
       CURRENT_PIDFILE="$PIDFILE"
       ready=0
+      # Measured elapsed, not the round count (each round sleeps 1s and greps
+      # the growing server log), so the timeout message names real time.
+      ready_start=$SECONDS
       for _ in $(seq 1 150); do
         # The join-ready signal is the server log's "StartGame done", not telnet
         # up: telnet accepts connections while the world is still loading and
@@ -195,19 +286,27 @@ for sut in $SUTS; do
         sleep 1
       done
       if [[ "$ready" != 1 ]]; then
-        echo "  stock: not ready in 150s; see boot.log" >&2
+        echo "  stock: not ready after $(( SECONDS - ready_start ))s; see boot.log" >&2
         kill -9 "$(cat "$USERDATA/dedicated.pid" 2>/dev/null || echo 0)" 2>/dev/null || true
+        reap_boot "$BOOT_PID" 30
         exit 1
       fi
+      # The boot script returns once the server is up; collect it. Nothing
+      # else waits on that pid, so it would sit in the process table as a
+      # zombie for the rest of the run.
+      reap_boot "$BOOT_PID"
       echo "  $sut ready (StartGame done in server log)"
       BOT_PORT=$((STOCK_SERVER_PORT + 2))
       # gettime first and last so the capture can derive the game-clock rate.
       TELNET_CMD="gettime,getgamestat,listents,listplayers,gettime"
       ;;
     zdtd)
-      # Same game options stock runs with (live values from the stock run's
-      # getgamestat/getgamepref: day 60/18, max zombies 16, difficulty 1, move
-      # 2/3). Written per scenario so both servers get one config each.
+      # Game options matched to the stock side's (max zombies 16, difficulty 1,
+      # move 2/3) so the two servers differ only in the implementation under
+      # test. Day lengths do NOT match: start_dedicated_prefab.sh overrides them
+      # to 40/12, and this template keeps the 60/18 of
+      # serverconfig_loadgen.xml the comment here was written against.
+      # Written per scenario so both servers get one config each.
       # Values go through the Safehouse renderer (argv data + XML-escaped), the
       # same tested path start_dedicated_prefab.sh uses: a quote in
       # --world/COMPARE_WORLD must never terminate an attribute and inject
@@ -241,16 +340,18 @@ EOF
         echo "  ERROR: admin telnet port $TELNET_PORT already in use (unrelated service?); pick free ports via COMPARE_TELNET_PORT_STOCK/COMPARE_TELNET_PORT_ZDTD" >&2
         exit 1
       fi
-      RE_SUT_PORT=27120 RE_SUT_ADMIN_PORT="$TELNET_PORT" RE_SUT_WORLD="$run_dir/world" \
+      RE_SUT_PORT="$ZDTD_SERVER_PORT" RE_SUT_ADMIN_PORT="$TELNET_PORT" RE_SUT_WORLD="$run_dir/world" \
         RE_SUT_WORLD_NAME="$WORLD_NAME" RE_SUT_SERVERCONFIG="$ZDTD_CFG" \
         RE_SUT_LOGFILE="$run_dir/server.log" \
         bash "$ROOT/scripts/sut_zdtd.sh" >"$run_dir/boot.log" 2>&1 &
+        BOOT_PID=$!
       # Arm the trap before the ready wait (see the stock branch): sut_zdtd.sh
       # writes the pidfile as soon as the binary launches, and a boot timeout
       # must tear the server down, not orphan it with 27120/admin held.
       PIDFILE="$run_dir/world/dedicated.pid"
       CURRENT_PIDFILE="$PIDFILE"
       ready=0
+      ready_start=$SECONDS
       for _ in $(seq 1 180); do
         # "config port=" prints mid-init; the network-ready marker is the last
         # init line (challenge + negotiated package mappings), printed with a
@@ -259,11 +360,11 @@ EOF
         sleep 1
       done
       if [[ "$ready" != 1 ]]; then
-        echo "  zdtd: not ready in 180s; see boot.log" >&2
+        echo "  zdtd: not ready after $(( SECONDS - ready_start ))s; see boot.log" >&2
         exit 1
       fi
       echo "  zdtd ready (challenge line in server.log)"
-      BOT_PORT=$((27120 + 2))  # zdtd binds LiteNetLib on --port + 2
+      BOT_PORT=$((ZDTD_SERVER_PORT + 2))  # zdtd binds LiteNetLib on --port + 2
       TELNET_CMD="gettime,getgamestat,listents,listplayers,gettime"
       ;;
   esac
@@ -295,7 +396,7 @@ EOF
   # refuses for credentials); sut_telnet.py resolves LOADGEN_TELNET_PASSWORD.
   # Setting it is harmless on zdtd, whose console has no password.
   if ! LOADGEN_TELNET_PASSWORD="$TELNET_PASSWORD" \
-     python3 "$ROOT/tools/sut_telnet.py" "$HOST" "$TELNET_PORT" "${PROBE_ARGS[@]}"; then
+     run_python "$ROOT/tools/sut_telnet.py" "$HOST" "$TELNET_PORT" "${PROBE_ARGS[@]}"; then
     echo "  ERROR: $sut admin console not answering after ready" >&2
     exit 1
   fi
@@ -313,12 +414,22 @@ EOF
   # background so the telnet snapshot happens while the bot is connected
   # (stock and zdtd both kick players when the client times out; a snapshot
   # after the client exits always reads 0 players).
+  #
+  # startedAt is taken here, at the launch, not where run-meta.json is written
+  # below. The metadata block is assembled after `wait "$CLIENT_PID"` and after
+  # the bounded APM-capture wait, so a stamp taken there is the end of the run
+  # plus the capture tail: a reader correlating a run against the server log
+  # or another day's run saw the scenario start minutes after it did. The end
+  # stamp is recorded separately rather than relabeled, so a reader can bound
+  # the run instead of guessing which end it is looking at.
+  RUN_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   LOADGEN_MODE=join LOADGEN_COUNT="$COUNT" LOADGEN_ACTIONS="$ACTIONS" \
     LOADGEN_TIMEOUT="$TIMEOUT_MS" LOADGEN_HOST="$HOST" LOADGEN_PORT="$BOT_PORT" \
     LOADGEN_SPAWN_ENTITY="$SPAWN_ENTITY" LOADGEN_SPAWN_PER_PLAYER="$SPAWN_PER_PLAYER" \
     LOADGEN_SPAWN_EVERY_MS="$SPAWN_EVERY_MS" \
     LOADGEN_TELNET_HOST="$HOST" LOADGEN_TELNET_PORT="$TELNET_PORT" \
     LOADGEN_TELNET_PASSWORD="$TELNET_PASSWORD" \
+    LOADGEN_ALLOW_OVERLAP=1 \
     bash "$ROOT/scripts/run_loadgen.sh" >"$run_dir/loadgen.log" 2>&1 &
   CLIENT_PID=$!
   joined=0
@@ -342,18 +453,18 @@ EOF
   # Pressure scenarios snapshot late so the accumulated entities are visible.
   if (( SNAPSHOT_DELAY_MS > 0 )); then
     echo "  snapshot delay ${SNAPSHOT_DELAY_MS}ms (pressure accumulation)"
-    sleep $((SNAPSHOT_DELAY_MS / 1000))
+    sleep_ms "$SNAPSHOT_DELAY_MS"
   fi
 
   # Stock cost axis: 7dtd-server-apm capture over the connected window, aligned with
   # the telnet snapshot below. Runs detached; we wait for it after the client.
   APM_PID=""
   if [[ "$sut" == "stock" && "$COMPARE_APM" != "0" ]] && [[ -d "$APM_PROJECT" ]] \
-     && command -v uv >/dev/null; then
+     && [[ -f "$APM_PROJECT/uv.lock" ]] && command -v uv >/dev/null; then
     APM_DIR="$run_dir/apm"
     mkdir -p "$APM_DIR"
     SEVENDTD_APM_DIR="$APM_DIR" SEVENDTD_TELNET_PASSWORD="$TELNET_PASSWORD" \
-      uv run --project "$APM_PROJECT" 7dtd-server-apm capture --seconds "$APM_SECONDS" --no-app \
+      uv run --locked --project "$APM_PROJECT" 7dtd-server-apm capture --seconds "$APM_SECONDS" --no-app \
       --telnet-port "$TELNET_PORT" >"$run_dir/apm.log" 2>&1 &
     APM_PID=$!
     echo "  apm capture started (${APM_SECONDS}s, no-app; window aligns with snapshot)"
@@ -361,7 +472,7 @@ EOF
 
   TELNET_ARGS=(--out "$run_dir/telnet.txt" --commands "$TELNET_CMD" --tail-sleep 12)
   LOADGEN_TELNET_PASSWORD="$TELNET_PASSWORD" \
-    python3 "$ROOT/tools/sut_telnet.py" "$HOST" "$TELNET_PORT" "${TELNET_ARGS[@]}" \
+    run_python "$ROOT/tools/sut_telnet.py" "$HOST" "$TELNET_PORT" "${TELNET_ARGS[@]}" \
     || echo "  (telnet snapshot failed)"
 
   # Wait for the client to finish, then summarize the join outcome.
@@ -396,16 +507,19 @@ EOF
   # The capture embeds this into surface.json, so a REPORT.md/diff.json always
   # names the exact loadgen + zdtd revisions it compared. hostLoad lets a
   # reader judge whether cost numbers (wall, APM) were taken under contention.
-  LOADGEN_GIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-  LOADGEN_DIRTY="$(git -C "$ROOT" status --porcelain 2>/dev/null | wc -l)"
-  ZDTD_GIT="$(git -C "${ZDTD_ROOT:-$ROOT/../zdtd-server}" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-  ZDTD_DIRTY="$(git -C "${ZDTD_ROOT:-$ROOT/../zdtd-server}" status --porcelain 2>/dev/null | wc -l)"
-  HOST_LOAD="$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo unknown)"
+  LOADGEN_GIT="$(git_short "$ROOT")"
+  LOADGEN_DIRTY="$(git_dirty "$ROOT")"
+  ZDTD_REPO="${ZDTD_ROOT:-$ROOT/../zdtd-server}"
+  ZDTD_GIT="$(git_short "$ZDTD_REPO")"
+  ZDTD_DIRTY="$(git_dirty "$ZDTD_REPO")"
+  HOST_LOAD="$(hostload)"
   cat >"$run_dir/run-meta.json" <<EOF
 {
   "scenario": "$SCENARIO_ID",
   "sut": "$sut",
-  "startedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "runId": "$RUN_ID",
+  "startedAt": "$RUN_STARTED_AT",
+  "endedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "hostLoad": "$HOST_LOAD",
   "client": {"count": "$COUNT", "actions": "$ACTIONS", "timeoutMs": "$TIMEOUT_MS", "host": "$HOST",
              "spawnEntity": "$SPAWN_ENTITY", "spawnPerPlayer": "$SPAWN_PER_PLAYER", "spawnEveryMs": "$SPAWN_EVERY_MS"},
@@ -416,12 +530,17 @@ EOF
 
   # Surface capture (per run, machine-readable). A capture failure is a harness
   # bug, not a scenario result - fail loudly.
-  python3 "$ROOT/tools/sut_capture.py" "$run_dir" "$sut" >"$run_dir/surface.json"
+  run_python "$ROOT/tools/sut_capture.py" "$run_dir" "$sut" >"$run_dir/surface.json"
 
   # Teardown.
   if [[ -f "$PIDFILE" ]]; then
     kill -9 "$(cat "$PIDFILE")" 2>/dev/null || true
   fi
+  # Collect the boot wrapper now that its server is gone. The stock wrapper
+  # already returned and was reaped (reap_boot on an exited pid is a no-op);
+  # the zdtd wrapper holds `wait` open for the whole run, so this is the path
+  # that stops it ending this scenario as a zombie.
+  reap_boot "$BOOT_PID" 30
   # Disarm so a later failure exit cannot re-kill a stale pidfile entry (the
   # pid may already have been recycled by an unrelated process).
   CURRENT_PIDFILE=""
@@ -429,8 +548,13 @@ EOF
   echo "  torn down"
 done
 
-if [[ "$SUTS" == "stock zdtd" ]]; then
-  echo "=== diff report ==="
-  python3 "$ROOT/tools/sut_report.py" "$SCENARIO_DIR"
-  echo "report: $SCENARIO_DIR/REPORT.md"
-fi
+# Always regenerate, not only after a both-sides run. A one-sided rerun
+# (`--sut stock`) replaces that side's evidence and leaves the other side's
+# evidence from an earlier run, so the previous diff.json would keep asserting
+# `compared: true` for a pair of runs that never happened side by side, and
+# consolidated_report.py would report that scenario as CLEAN or DELTAS.
+# sut_report.py already downgrades a one-sided scenario to NOT COMPARED, so
+# re-running it here is what makes a partial rerun converge on the truth.
+echo "=== diff report ==="
+run_python "$ROOT/tools/sut_report.py" "$SCENARIO_DIR"
+echo "report: $SCENARIO_DIR/REPORT.md"

@@ -5,6 +5,16 @@ PROJ := $(ROOT)/src/LoadGen/LoadGen.csproj
 EXE  := $(ROOT)/src/LoadGen/bin/Release/net8.0/7dtd-loadgen
 SCRIPTS := $(ROOT)/scripts
 
+# Reproducibility: the emitted assembly follows the ambient locale. Roslyn runs
+# on the host globalization settings, so the same source under LC_ALL=de_DE.UTF-8
+# or fr_FR.UTF-8 produces a different 7dtd-loadgen.dll and PDB than under the
+# C locale (verified: three hashes, one source tree, TZ held at UTC). Pin the
+# locale and the timezone for every recipe so the artifact depends on the
+# source and not on who ran make. A command-line assignment still wins, so a
+# caller who wants a different locale can ask for one.
+export LC_ALL := C
+export TZ := UTC
+
 # Prefer a local SDK if present. Only roots that actually ship a dotnet host
 # qualify (same check as tests/loadgen_cli.py): a stale ~/.dotnet with only
 # telemetry sentinels must not shadow PATH resolution and mask the real error.
@@ -24,20 +34,32 @@ endif
 #   make build GAME_DIR=/path/to/7 Days to Die Dedicated Server
 GAME_DIR ?=
 
-.PHONY: help lint build selftest unittest unittest-one join dedicated dedicated-4k dedicated-realearth join-realearth scenarios test coverage clean research-save-check compare-sut compare-list compare-all compare-worlds compare-consolidated compare-verify bench-stock bench-report
+.PHONY: help doctor lint build selftest unittest unittest-one pytest-one join dedicated dedicated-4k dedicated-realearth join-realearth scenarios test coverage sbom clean research-save-check compare-sut compare-list compare-all compare-worlds compare-consolidated compare-verify bench-stock bench-report reset-world reset-world-4k
+
+# Stop the dedicated and wipe the playthrough save, keeping the deterministic
+# generated world: the state a canonical benchmark run has to start from.
+# RE_GAME_NAME must match the dedicated's GameName, which is what
+# start_dedicated_prefab.sh derives from the world knobs.
+#   make reset-world         # stop + wipe, server left stopped
+#   make reset-world-4k      # wipe, then relaunch the default 4k RWG dedicated
+reset-world:
+	bash scripts/reset_world.sh
+
+reset-world-4k:
+	bash scripts/reset_world.sh --start
 
 help:
 	@echo "7dtd-loadgen"
 	@echo ""
+	@echo "  make doctor              Preflight: name every missing build/test tool"
 	@echo "  make build               Build 7dtd-loadgen (GAME_DIR=<path> builds"
 	@echo "                           against a game install's LiteNetLib instead)"
 	@echo "  make lint                Static gates: shellcheck on scripts/, ruff +"
-	@echo "                           mypy on the Python tree (locked env)"
+	@echo "                           ty on the Python tree (locked env)"
 	@echo "  make selftest            In-process join + respawn CI gate"
 	@echo "  make unittest            C# unit tests (JoinStateMachine, RampDelay, JoinGate)"
 	@echo "  make unittest-one T=Pat  One C# test: class/method name substring"
-	@echo "                           (pytest single test: uv run --locked --extra"
-	@echo "                            dev pytest tests/test_loadgen.py -k name)"
+	@echo "  make pytest-one T=pat    One Python gate: name substring (pytest -k)"
 	@echo "  make test                lint + build + selftest + C# unit tests"
 	@echo "                           + pytest golden-wire/RealEarth gates"
 	@echo "  make dedicated-4k        Start RWG 4096 dedicated (POI/sleepers, no RealEarth)"
@@ -45,9 +67,12 @@ help:
 	@echo "  make join                Join bots to stock dedicated (bots use port 26902)"
 	@echo "  make dedicated-realearth Start RealEarth dedicated (sibling project)"
 	@echo "  make join-realearth      Join bots to RealEarth dedicated"
+	@echo "  make reset-world         Stop the dedicated and wipe its playthrough save"
+	@echo "  make reset-world-4k      Same, then relaunch the default 4k RWG dedicated"
 	@echo "  make scenarios           List RealEarth loadgen scenario ids"
 	@echo "  make research-save-check Verify every probe save against the research codecs"
-	@echo "                          (7dtd-engine-research make save-roundtrip-all; needs the sibling repo)"
+	@echo "                          (7dtd-engine-research make save-roundtrip-all; needs the"
+	@echo "                          sibling repo, or RESEARCH_ROOT=<path>)"
 	@echo "  make compare-sut         Stock-vs-zdtd comparison: run the same client scenario"
 	@echo "                          against both servers and diff the observable surface"
 	@echo "                          (SCENARIO=join-probe SUT=all|stock|zdtd)"
@@ -55,17 +80,22 @@ help:
 	@echo "  make compare-all         Every catalog scenario on both servers"
 	@echo "  make compare-worlds      join-fast across the world matrix"
 	@echo "  make compare-consolidated  Regenerate workspace/comparison/CONSOLIDATED.md"
-	@echo "                          from committed evidence (no servers needed)"
+	@echo "                          from committed evidence (no servers needed; needs the"
+	@echo "                          7dtd-playtest sibling, or it refuses to shrink the ledger)"
 	@echo "  make compare-verify      compare-all + consolidated + printed verdict"
 	@echo "  make bench-stock         Stock benchmark lane: one stock dedicated (fresh save,"
 	@echo "                          fixed world) runs the scenario matrix incl. the bench"
 	@echo "                          profile; per-scenario APM + stats-json + hostLoad evidence"
 	@echo "                          under workspace/bench/lapN (LAP=1 BENCH_ADMIN_PORT=8084)"
 	@echo "  make bench-report        Consolidate workspace/bench/lap* into bench-stock.md/json"
+	@echo "  make sbom                CycloneDX inventory of uv.lock + packages.lock.json"
+	@echo "  make coverage            C# unit-suite line coverage (TestResults/, the lane the"
+	@echo "                          coverage-badge CI job runs)"
 	@echo "  make clean               Remove build outputs"
 	@echo ""
 	@echo "Ports: 26900 = game client (Connect to IP); 26902 = LiteNet bot port (LOADGEN_PORT)."
-	@echo "See ../RUNBOOK.md for the full workflow, port model, dashboard access, and scaling."
+	@echo "Full workflow, port model, dashboard access and scaling: README.md"
+	@echo "(Quick start, Configuration reference, Host resource limits and scaling)."
 	@echo ""
 	@echo "Bot knobs:    LOADGEN_MODE(probe|join|self-test-join) LOADGEN_HOST LOADGEN_PORT"
 	@echo "              LOADGEN_COUNT LOADGEN_CONCURRENCY LOADGEN_RAMP_MS LOADGEN_TIMEOUT"
@@ -76,7 +106,50 @@ help:
 	@echo "              RE_GAME_NAME RE_DEDICATED_USERDATA RE_DEDICATED_FOREGROUND REALEARTH_ROOT"
 	@echo "              RE_SCENARIO_PACK=h500|everest  LOADGEN_LIVE_REALEARTH=1 (live pytest)"
 
+# Preflight for the lanes that shell out to tools the repo does not vendor.
+# Without it a missing binary surfaces as "<tool>: command not found" plus
+# make's Error 127, which reads as a broken checkout rather than an
+# uninstalled dependency. Runs from lint and test; `make build` only needs
+# dotnet, so it checks that alone.
+doctor:
+	@missing=""; \
+	for tool in dotnet uv shellcheck; do \
+	  found=$$(command -v "$$tool" 2>/dev/null || true); \
+	  if [ -n "$$found" ]; then \
+	    printf '  %-11s ok  %s\n' "$$tool" "$$found"; \
+	  else \
+	    printf '  %-11s MISSING\n' "$$tool"; \
+	    missing="$$missing $$tool"; \
+	  fi; \
+	done; \
+	sdk=$$(dotnet --version 2>/dev/null || true); \
+	if [ -n "$$sdk" ]; then \
+	  printf '  %-11s %s (global.json pins 8.0.x)\n' dotnet-sdk "$$sdk"; \
+	elif [ -z "$$missing" ]; then \
+	  printf '  %-11s MISSING: no .NET 8 SDK for global.json\n' dotnet-sdk; \
+	  missing="$$missing dotnet-sdk"; \
+	fi; \
+	if [ -n "$$missing" ]; then \
+	  echo ""; \
+	  case "$$missing" in *dotnet*) \
+	    echo "  dotnet     .NET 8 SDK: https://dotnet.microsoft.com/download/dotnet/8.0" >&2;; esac; \
+	  case "$$missing" in *uv*) \
+	    echo "  uv         curl -LsSf https://astral.sh/uv/install.sh | sh" >&2;; esac; \
+	  case "$$missing" in *shellcheck*) \
+	    echo "  shellcheck apt-get install shellcheck  (brew install shellcheck)" >&2;; esac; \
+	  exit 1; \
+	fi; \
+	echo "doctor: every build/test tool present"
+
 build:
+	@command -v dotnet >/dev/null 2>&1 || { \
+	  echo "ERROR: dotnet not on PATH; make build needs the .NET 8 SDK pinned in" >&2; \
+	  echo "       global.json. Install it (https://dotnet.microsoft.com/download)" >&2; \
+	  echo "       or run 'make doctor' for the full preflight. Rejected SDKs are" >&2; \
+	  echo "       not ignored: building against another major would emit a binary" >&2; \
+	  echo "       this repo's CI never produces." >&2; \
+	  exit 1; \
+	}
 	dotnet build "$(PROJ)" -c Release -v q -p:GameDir="$(GAME_DIR)"
 	@echo "OK → $(EXE)"
 
@@ -106,12 +179,28 @@ unittest-one:
 endif
 
 # Static analysis gates. Shellcheck covers scripts/*.sh (preinstalled on the
-# CI runner image); ruff and mypy run inside the locked uv env so every machine
+# CI runner image); ruff and ty run inside the locked uv env so every machine
 # analyses with the exact pinned versions. All three fail the make test lane.
-lint:
-	shellcheck "$(SCRIPTS)"/*.sh
+# -x follows `source`d files so the helpers (python_env.sh, harness_lib.sh) are
+# analysed in their callers' context, not just on their own. Without it a
+# variable set in a sourced helper is invisible to the caller's rules, so
+# SC2154 and friends only fire on the half of the code shellcheck can see.
+lint: doctor
+	shellcheck -x -P "$(SCRIPTS)" "$(SCRIPTS)"/*.sh
 	@cd "$(ROOT)" && uv run --locked --extra dev ruff check .
-	@cd "$(ROOT)" && uv run --locked --extra dev mypy
+	@cd "$(ROOT)" && uv run --locked --extra dev ty check
+
+# One Python gate without the full-suite noise: make pytest-one T=test_procs
+# (T matches any substring of a test name). Mirrors unittest-one for the C#
+# side, so the edit-test loop never needs the raw uv invocation.
+pytest-one: doctor
+ifneq ($(T),)
+	@cd "$(ROOT)" && uv run --locked --extra dev pytest tests -q --tb=short -k "$(T)"
+else
+	@echo "ERROR: no test given; usage: make pytest-one T=<name-substring>" >&2
+	@echo "       e.g. make pytest-one T=test_run_scenario_env" >&2
+	@exit 1
+endif
 
 test: lint build selftest unittest
 	@if command -v uv >/dev/null; then \
@@ -132,7 +221,14 @@ test: lint build selftest unittest
 coverage:
 	rm -rf "$(ROOT)/TestResults"
 	cd "$(ROOT)" && dotnet test src/LoadGen.Tests/ -c Release --nologo -v q -p:RestoreLockedMode=true -p:GameDir= -p:PathMap= --collect:"XPlat Code Coverage" --results-directory TestResults
-	cp "$$(find "$(ROOT)/TestResults" -name coverage.cobertura.xml | head -1)" "$(ROOT)/TestResults/coverage.cobertura.xml"
+	@report="$$(find "$(ROOT)/TestResults" -name coverage.cobertura.xml -print -quit)"; \
+	if [ -z "$$report" ]; then \
+	  echo "ERROR: no coverage.cobertura.xml under $(ROOT)/TestResults; the" >&2; \
+	  echo "       collector did not run, so the badge would publish a blank" >&2; \
+	  echo "       badge instead of failing." >&2; \
+	  exit 1; \
+	fi; \
+	cp "$$report" "$(ROOT)/TestResults/coverage.cobertura.xml"
 
 dedicated dedicated-4k:
 	@chmod +x "$(SCRIPTS)/start_dedicated_prefab.sh"
@@ -164,15 +260,24 @@ scenarios:
 
 clean:
 	rm -rf "$(ROOT)/src/LoadGen/bin" "$(ROOT)/src/LoadGen/obj" \
-		"$(ROOT)/src/LoadGen.Tests/bin" "$(ROOT)/src/LoadGen.Tests/obj"
+		"$(ROOT)/src/LoadGen.Tests/bin" "$(ROOT)/src/LoadGen.Tests/obj" \
+		"$(ROOT)/TestResults"
 	@echo "OK clean"
 
 # Run the research corpus's round-trip checker over every probe save this rig
 # produced (main.ttw, region files, chunk bodies, decoration/multiblocks/nim)
 # plus the shipped Navezgane world header. Needs the sibling 7dtd-engine-research repo
 # at ../7dtd-engine-research. Exits non-zero on the first broken save.
+RESEARCH_ROOT ?= $(ROOT)/../7dtd-engine-research
 research-save-check:
-	@cd "$(ROOT)/../7dtd-engine-research" && make save-roundtrip-all
+	@if [ ! -d "$(RESEARCH_ROOT)" ]; then \
+	  echo "ERROR: sibling repo not found: $(RESEARCH_ROOT)" >&2; \
+	  echo "       research-save-check runs 7dtd-engine-research's own checker," >&2; \
+	  echo "       so it needs that checkout beside this repo. Clone it there, or" >&2; \
+	  echo "       point RESEARCH_ROOT=<path> at an existing checkout." >&2; \
+	  exit 1; \
+	fi
+	@cd "$(RESEARCH_ROOT)" && make save-roundtrip-all
 
 # Stock-vs-zdtd comparison harness: run the same client scenario against the
 # stock dedicated server and zdtd, capture the observable surface (log
@@ -204,6 +309,15 @@ bench-stock:
 bench-report:
 	uv run --locked python "$(ROOT)/tools/bench_report.py" --laps-dir "$(ROOT)/workspace/bench"
 
+# What this release resolves to, as a document a scanner can read: every
+# package in uv.lock and in the .NET lock files with the hash each lock
+# recorded. Computed from the locks, so it cannot claim a version the tree
+# does not resolve.
+SBOM ?= $(ROOT)/workspace/sbom/7dtd-loadgen.cdx.json
+sbom:
+	@cd "$(ROOT)" && uv run --locked python scripts/sbom.py --output "$(SBOM)"
+	@echo "OK → $(SBOM)"
+
 # Same scenario (join-fast) on every supported world: the world matrix.
 # Each world keeps its own evidence dir (join-fast-<world>). Worlds that
 # cannot run on a server are recorded, not faked.
@@ -215,8 +329,8 @@ compare-worlds:
 # Regenerate the consolidated stock-vs-zdtd overview from committed evidence
 # (all loadgen scenarios + all playtest suites). No servers are needed; the
 # view cannot drift from the runs because it is computed, not hand-maintained.
-compare-consolidated:
-	python3 tools/consolidated_report.py
+compare-consolidated: doctor
+	@cd "$(ROOT)" && uv run --locked python tools/consolidated_report.py
 
 # The triage loop's re-run phase in one command: refresh every canonical
 # scenario (both servers), regenerate the consolidated overview, print the
@@ -224,5 +338,5 @@ compare-consolidated:
 # fixed, one that stays is still a finding.
 compare-verify: compare-all compare-consolidated
 	@echo "=== consolidated verdict ==="
-	@awk -F'|' 'NR>3 {t=$$2; id=$$3; v=$$4; gsub(/^ +| +$$/, "", t); gsub(/^ +| +$$/, "", id); gsub(/^ +| +$$/, "", v); if (v=="DELTAS"||v=="CLEAN"||v=="ONE-SIDE") print v, "->", t"/"id}' \
+	@awk -F'|' 'NR>3 {t=$$2; id=$$3; v=$$4; gsub(/^ +| +$$/, "", t); gsub(/^ +| +$$/, "", id); gsub(/^ +| +$$/, "", v); if (v=="DELTAS"||v=="CLEAN"||v=="ONE-SIDE"||v=="UNREADABLE"||v=="STALE") print v, "->", t"/"id}' \
 		workspace/comparison/CONSOLIDATED.md

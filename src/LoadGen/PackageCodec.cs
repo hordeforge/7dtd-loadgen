@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Reflection;
 using System.Text;
 
 namespace SevenDTD.LoadGen;
@@ -86,8 +87,10 @@ public static class PackageCodec
         });
     }
 
-    /// <summary>Fallback when PackageIds has not been received yet. Prefer server-advertised version.</summary>
-    public static readonly VersionInfo GameVersion = new(1, 3, 20, 10); // EGameReleaseType.V=1; V3.2.0 (b10)
+    /// <summary>Fallback when PackageIds has not been received yet. Prefer server-advertised version.
+    /// Stock V3.4.0 (b10): Constants..cctor IL builds VersionInformation(1, 3, 40, 10), which
+    /// renders "V 3.4.0" and GSI "V.3.40.10". Older builds are rejected with VersionMismatch.</summary>
+    public static readonly VersionInfo GameVersion = new(1, 3, 40, 10); // EGameReleaseType.V=1; V3.4.0 (b10)
 
     public readonly record struct VersionInfo(byte ReleaseType, int Major, int Minor, int Build);
 
@@ -219,8 +222,8 @@ public static class PackageCodec
         float qX = 0f, float qY = 0f, float qZ = 0f, float qW = 1f)
     {
         // Abs keyframe path (every AbsKeyframeInterval-th move): direct write
-        // like the rel-position hot path above; quaternion variant split out
-        // for the same display-class reason.
+        // like the rel-position hot path in BuildEntityRelPosAndRot below;
+        // quaternion variant split out for the same display-class reason.
         if (!useQRotation)
         {
             const int bodyLen = GoldenBodySize.EntityPosAndRotNoQ; // 30
@@ -363,7 +366,10 @@ public static class PackageCodec
         return (short)Math.Clamp((int)Math.Round(n / 360f * 256f), 0, 255);
     }
 
-    /// <summary>Body-only sizes from live Assembly-CSharp write IL (excludes frame len/id).</summary>
+    /// <summary>Body-only sizes from live Assembly-CSharp write IL (excludes frame len/id).
+    /// Unchanged in V3.4.0 b10: the wire delta added two drone-recovery packages and
+    /// shifted ids, and no package body layout moved. None of the moved bodies is
+    /// built or decoded here, so no size is pinned for them.</summary>
     public static class GoldenBodySize
     {
         // entityId(4)+pos3f(12)+bUseQ(1)+rot3f(12)+onGround(1) = 30 when !bUseQ
@@ -377,6 +383,53 @@ public static class PackageCodec
         public const int EntityAliveFlags = 6;
         /// <summary>contentLen on wire = pkgId(2)+body (must match server parse).</summary>
         public const int EntityRelPosAndRotNoQContentLen = 22;
+    }
+
+    /// <summary>Stock V3.4.0 (b10) wire package ids and registry size.
+    /// <para>
+    /// Measured, not inferred: the dedicated server's NetPackagePackageIds (id 0)
+    /// body advertises the table, and a stock V3.4.0 b10 client joining it on
+    /// 2026-11-05 sent the ids below over LiteNet. The capture is
+    /// 7dtd-engine-research/.scratch/livejoin-v340/join-v340.pcap.
+    /// NetPackageDroneRecoveryRequest (45, ToServer) and
+    /// NetPackageDroneRecoveryResponse (46, ToClient) are new, every id above 46
+    /// moved +2, and the registry grew from 188 to 190. NetPackageLight is 187.
+    /// No package body layout changed.
+    /// </para>
+    /// <para>
+    /// The client resolves ids from the server's PackageIds table by name and never
+    /// routes by these values, so a mod assembly that adds a NetPackage subclass
+    /// shifts the wire ids without a client change.
+    /// </para></summary>
+    public static class StockWireIds
+    {
+        /// <summary>Registered wire packages advertised in PackageIds (ids 0..189).</summary>
+        public const int PackageCount = 190;
+
+        public const ushort PackageIds = 0;
+        public const ushort AuthConfirmation = 20;
+        public const ushort Chat = 28;
+        public const ushort DamageEntity = 39;
+        public const ushort EntityAliveFlags = 60;
+        public const ushort EntityLookAt = 64;
+        public const ushort EntityPosAndRot = 67;
+        public const ushort EntityRelPosAndRot = 70;
+        public const ushort ExplosionInitiate = 83;
+        public const ushort ItemActionEffects = 92;
+        public const ushort LockTarget = 98;
+        public const ushort PlayerEquipment = 114;
+        public const ushort PlayerId = 115;
+        public const ushort PlayerInventory = 116;
+        public const ushort PlayerLogin = 119;
+        public const ushort PlayerLoginAnswer = 120;
+        public const ushort PlayerSpawnedInWorld = 123;
+        public const ushort RequestToEnterGame = 136;
+        public const ushort RequestToSpawnPlayer = 138;
+        public const ushort SignDataRequest = 147;
+        public const ushort SignDataResponse = 148;
+        public const ushort SingleSignData = 149;
+        public const ushort SignDelete = 150;
+        public const ushort SimpleChat = 151;
     }
 
     /// <summary>Extract first package body from a live-framed LiteNet game message.</summary>
@@ -493,7 +546,12 @@ public static class PackageCodec
         // PlayerLogin body: 8 fields (name, platform user+token, crossplatform
         // user+token, version, compVersion, discordId). Parse the body back and
         // verify the sequence (string fields: 4-byte length + UTF8; u64 at tail).
-        var login = BuildPlayerLogin(1, "golden", "V 3.2.0", "V 3.2.0", discordUserId: 0xDEADBEEF);
+        // The login sends the display form (VersionLongString), which is what
+        // VersionAuthorizer compares: b10 (1,3,40,10) renders "V 3.4.0".
+        string ver = VersionLongString(GameVersion);
+        if (ver != "V 3.4.0")
+            return $"VersionLongString want 'V 3.4.0' got '{ver}' (Minor packed)";
+        var login = BuildPlayerLogin(1, "golden", ver, ver, discordUserId: 0xDEADBEEF);
         var loginBody = ExtractBody(login);
         int off = 0;
         string ReadStr()
@@ -529,8 +587,8 @@ public static class PackageCodec
         if (ReadStr() != "") return "Login platform token want empty";
         ReadUserPair("Local");   // crossplatformUserAndToken
         if (ReadStr() != "") return "Login crossplatform token want empty";
-        if (ReadStr() != "V 3.2.0") return "Login version mismatch";
-        if (ReadStr() != "V 3.2.0") return "Login compVersion mismatch";
+        if (ReadStr() != ver) return "Login version mismatch";
+        if (ReadStr() != ver) return "Login compVersion mismatch";
         if (off + 8 != loginBody.Length) return $"Login tail want 8-byte u64 at {off}, body {loginBody.Length}";
         if (BinaryPrimitives.ReadUInt64LittleEndian(loginBody.AsSpan(off)) != 0xDEADBEEF) return "Login discordUserId mismatch";
 
@@ -573,14 +631,11 @@ public static class PackageCodec
             return "SpawnedInWorld position mismatch";
         if (BinaryPrimitives.ReadInt32LittleEndian(spawnBody.AsSpan(16)) != 99) return "SpawnedInWorld entityId want 99";
 
-        // Version string for VersionAuthorizer (V 3.x packs Minor as mid*10+patch)
-        string ver = VersionLongString(GameVersion);
-        if (ver != "V 3.2.0")
-            return $"VersionLongString want 'V 3.2.0' got '{ver}' (Minor packed)";
-
-        // Dual live PackageIds head fixtures (channel0, uncompressed, pkgId 0, maps=189).
-        // Envelope fields are identical across 3.0.1 and 3.1.0; only VersionInformation
-        // Major/Minor/Build differ. Captured from dedicated RECV (first 48 bytes).
+        // Historical live PackageIds head fixtures (channel0, uncompressed, pkgId 0,
+        // maps=189): V3.0.1 (b4) and V3.1.0 (b14). Envelope fields are identical
+        // across the two; only VersionInformation Major/Minor/Build differ. Captured
+        // from dedicated RECV (first 48 bytes). No current-build head was captured,
+        // so its mapping count is not pinned against a head.
         static string? CheckLivePackageIdsHead(byte[] liveHead, int minor, int build, string label)
         {
             if (liveHead[0] != 0) return label + " hex channel";
@@ -612,6 +667,46 @@ public static class PackageCodec
         if (err301 != null) return err301;
         var err310 = CheckLivePackageIdsHead(liveHead310, minor: 10, build: 14, label: "v3.1.0 fixture");
         if (err310 != null) return err310;
+
+        // Stock id table <-> golden bodies: a frame built under the table id
+        // must parse back under that id with the pinned body length, so a table
+        // edit and a body-size edit cannot drift apart silently.
+        static string? CheckTableBody(byte[] frame, ushort wantId, int wantBody, string label)
+        {
+            var pkgs = ParseChannelPayload(frame);
+            if (pkgs.Count != 1) return label + " table frame package count";
+            if (pkgs[0].id != wantId) return $"{label} table id={pkgs[0].id} want {wantId}";
+            if (pkgs[0].body.Length != wantBody)
+                return $"{label} table body={pkgs[0].body.Length} want {wantBody}";
+            return null;
+        }
+        var tableBodyErr = CheckTableBody(
+            BuildEntityPosAndRot(StockWireIds.EntityPosAndRot, 1, 0f, 0f, 0f, 0f, 0f, 0f, true),
+            StockWireIds.EntityPosAndRot, GoldenBodySize.EntityPosAndRotNoQ, "PosAndRot");
+        if (tableBodyErr != null) return tableBodyErr;
+        tableBodyErr = CheckTableBody(
+            BuildEntityRelPosAndRot(StockWireIds.EntityRelPosAndRot, 1, 0, 0, 0, 0, 0, 0, true, 0),
+            StockWireIds.EntityRelPosAndRot, GoldenBodySize.EntityRelPosAndRotNoQ, "RelPos");
+        if (tableBodyErr != null) return tableBodyErr;
+        tableBodyErr = CheckTableBody(
+            BuildEntityAliveFlags(StockWireIds.EntityAliveFlags, 1, FlagSpawned),
+            StockWireIds.EntityAliveFlags, GoldenBodySize.EntityAliveFlags, "AliveFlags");
+        if (tableBodyErr != null) return tableBodyErr;
+
+        // Published ids must sit inside the advertised registry and be unique.
+        // The const fields under StockWireIds are the table: reflection keeps a
+        // single source instead of a parallel list that could disagree.
+        var seenStockIds = new HashSet<ushort>();
+        foreach (var field in typeof(StockWireIds).GetFields(BindingFlags.Public | BindingFlags.Static))
+        {
+            if (!field.IsLiteral || field.FieldType != typeof(ushort)) continue;
+            if (field.GetRawConstantValue() is not ushort id)
+                return field.Name + " stock id is not a ushort constant";
+            if (id >= StockWireIds.PackageCount)
+                return $"{field.Name} stock id {id} >= registry size {StockWireIds.PackageCount}";
+            if (!seenStockIds.Add(id))
+                return $"{field.Name} stock id {id} is duplicated in StockWireIds";
+        }
 
         return null;
     }
@@ -655,16 +750,12 @@ public static class PackageCodec
         byte damageType,
         ushort strength,
         bool fatal,
-        int attackerEntityId = -1,
-        byte channel = 0,
-        bool trapKillXp = false,
-        float killXpScale = 1f)
+        int attackerEntityId = -1)
     {
         const uint fPainHit = 0x100;
         const uint fFatal = 0x010;
-        const uint fTrapKillXp = 0x400;
-        uint flags = fPainHit | (fatal ? fFatal : 0u) | (trapKillXp ? fTrapKillXp : 0u);
-        return FrameChannelPackage(channel, packageId, w =>
+        uint flags = fPainHit | (fatal ? fFatal : 0u);
+        return FrameChannelPackage(0, packageId, w =>
         {
             w.Write(entityId);
             w.Write(flags);
@@ -680,7 +771,7 @@ public static class PackageCodec
             w.Write(""); // hitTransformName
             w.Write(0f); w.Write(0f); w.Write(0f); // hitTransformPosition
             w.Write(0f); w.Write(0f); // uvHit
-            w.Write(killXpScale); // KillXPScale (V3.2.0)
+            w.Write(1f); // KillXPScale (V3.2.0)
             w.Write(1f); // damageMultiplier
             w.Write(0f); // random
             w.Write((byte)0); // bonusDamageType
@@ -826,7 +917,11 @@ public static class PackageCodec
         ushort count = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(o, 2));
         o += 2;
 
-        if (payloadSize < 0 || o + payloadSize > data.Length)
+        // Compare via subtraction (o <= data.Length is guaranteed above) so a
+        // crafted payloadSize near int.MaxValue cannot overflow o+payloadSize
+        // into a negative that slips past the bound check and makes the Slice
+        // below throw.
+        if (payloadSize < 0 || payloadSize > data.Length - o)
             return list;
         if (encrypted != 0)
             return list; // EAC encryption not implemented
@@ -865,13 +960,13 @@ public static class PackageCodec
         return list;
     }
 
-    /// <summary>Try raw DEFLATE then zlib wrapper (Noemax DeflateOutputStream is raw DEFLATE).</summary>
     // Real server packages are well under a megabyte; the cap only exists so a
     // malformed or hostile compressed frame cannot decompression-bomb the host
     // (a few KB expanding to gigabytes would OOM all bots at once). Overshoot =
     // treat as a failed decode.
     private const int MaxInflatedBytes = 64 * 1024 * 1024;
 
+    /// <summary>Try raw DEFLATE then zlib wrapper (Noemax DeflateOutputStream is raw DEFLATE).</summary>
     public static bool TryInflate(byte[] compressed, out byte[]? inflated)
     {
         inflated = null;
@@ -920,19 +1015,65 @@ public static class PackageCodec
         return false;
     }
 
+    /// <summary>Upper bound on one length-prefixed wire string. Server strings
+    /// are player names, console text and a handful of tokens; a megabyte is
+    /// far past any real value and keeps a hostile length prefix from turning a
+    /// single package into a gigabyte allocation.</summary>
+    public const int MaxWireStringBytes = 1 << 20;
+
+    /// <summary>Read a 7-bit-length-prefixed UTF-8 string, rejecting a length
+    /// the body cannot hold before anything is allocated. BinaryReader.ReadString
+    /// trusts the prefix, and these bodies come off the wire from a peer the
+    /// client never authenticates: a 0x7FFFFFFF prefix made it allocate a
+    /// multi-gigabyte string and took the whole cohort down with the
+    /// OutOfMemory, which no catch around the parse can make safe.
+    /// <paramref name="field"/> names the field in the failure message.</summary>
+    public static string ReadBoundedString(BinaryReader r, string field)
+    {
+        long remaining = r.BaseStream.Length - r.BaseStream.Position;
+        // 32 unsigned bits, accumulated in a long: the top group may legally
+        // reach 0x0F, which as an int sets the sign bit (127 << 21 is already
+        // 0xFE000000), and a negative length slipped past the "len > limit" bound
+        // to reach ReadBytes as ArgumentOutOfRangeException('count') instead of
+        // the contracted InvalidDataException. In long the value is the one the
+        // sender meant, and the bound below rejects it.
+        long len = 0;
+        int shift = 0, b;
+        do
+        {
+            if (remaining <= 0)
+                throw new InvalidDataException($"{field}: string length prefix is truncated");
+            b = r.ReadByte();
+            remaining--;
+            // 5 groups of 7 bits is the 32-bit range; a 6th group, or a top
+            // group above 0x0F, is a prefix no valid sender writes.
+            if (shift > 28 || (shift == 28 && (b & 0x7F) > 0x0F))
+                throw new InvalidDataException($"{field}: string length prefix overflows 32 bits");
+            len |= (long)(b & 0x7F) << shift;
+            shift += 7;
+        } while ((b & 0x80) != 0);
+
+        long limit = Math.Min(MaxWireStringBytes, remaining);
+        if (len > limit)
+            throw new InvalidDataException($"{field}: string length {len} exceeds {limit} available bytes");
+        return Encoding.UTF8.GetString(r.ReadBytes((int)len));
+    }
+
     public static (VersionInfo version, string[] mappings, bool useEac) ParsePackageIdsBody(byte[] body)
     {
         using var ms = new MemoryStream(body);
         using var r = new BinaryReader(ms, Encoding.UTF8);
         var ver = ReadVersion(r);
         int n = r.ReadInt32();
-        // The server currently advertises 189 entries. A hostile count used to
-        // allocate a multi-gigabyte string array before the body was validated.
+        // Stock V3.4.0 (b10) advertises 190 entries (measured from a live join,
+        // see StockWireIds); the bound below is a safety cap, not that count. A
+        // hostile count used to allocate a multi-gigabyte string array before the
+        // body was validated.
         if (n < 0 || n > MaxPackageMappings || n > ms.Length - ms.Position - 2)
             throw new InvalidDataException($"PackageIds mapping count {n} exceeds body or limit {MaxPackageMappings}");
         var maps = new string[n];
         for (int i = 0; i < n; i++)
-            maps[i] = r.ReadString();
+            maps[i] = ReadBoundedString(r, "PackageIds mapping");
         bool eac = r.ReadBoolean();
         bool hasHost = r.ReadBoolean();
         if (hasHost)
@@ -941,10 +1082,10 @@ public static class PackageCodec
             if (r.ReadByte() != 0)
             {
                 r.ReadByte();
-                _ = r.ReadString();
-                _ = r.ReadString();
+                _ = ReadBoundedString(r, "PackageIds platform user");
+                _ = ReadBoundedString(r, "PackageIds platform token");
             }
-            _ = r.ReadString();
+            _ = ReadBoundedString(r, "PackageIds host");
         }
         return (ver, maps, eac);
     }
@@ -954,7 +1095,7 @@ public static class PackageCodec
         using var ms = new MemoryStream(body);
         using var r = new BinaryReader(ms, Encoding.UTF8);
         bool allowed = r.ReadBoolean();
-        string data = r.ReadString();
+        string data = ReadBoundedString(r, "LoginAnswer data");
         return (allowed, data);
     }
 
@@ -966,7 +1107,7 @@ public static class PackageCodec
         int reason = r.ReadInt32();
         _ = r.ReadInt32();
         _ = r.ReadInt64();
-        string custom = r.ReadString();
+        string custom = ReadBoundedString(r, "PlayerDenied custom");
         return (reason, custom);
     }
 
@@ -983,6 +1124,14 @@ public static class PackageCodec
         return (entityId, x, y, z);
     }
 
+    /// <summary>Body layout of NetPackageEntityPosAndRot, fixed width:
+    /// entityId:i32, pos x/y/z:f32, bUseQRotation:u8, rotation (3 f32 euler or
+    /// 4 f32 quaternion), onGround:u8. Offsets are constants because nothing
+    /// in the body is variable-length.</summary>
+    internal const int PosAndRotUseQOffset = 16;
+    internal const int PosAndRotOnGroundEulerOffset = 29;
+    internal const int PosAndRotOnGroundQuatOffset = 33;
+
     public static (int entityId, float x, float y, float z, bool onGround) ParsePosAndRotBody(byte[] body)
     {
         // Minimum non-quaternion body = int32 id + 3 floats + useQ + 3 floats +
@@ -992,35 +1141,38 @@ public static class PackageCodec
         // (34 bytes) is still guarded by the caller's try/catch.
         if (body == null || body.Length < 30)
             return (0, 0f, 0f, 0f, false);
-        using var ms = new MemoryStream(body);
-        using var r = new BinaryReader(ms, Encoding.UTF8);
-        int entityId = r.ReadInt32();
-        float x = r.ReadSingle();
-        float y = r.ReadSingle();
-        float z = r.ReadSingle();
-        bool useQ = r.ReadBoolean();
-        if (!useQ)
-        {
-            _ = r.ReadSingle();
-            _ = r.ReadSingle();
-            _ = r.ReadSingle();
-        }
-        else
-        {
-            _ = r.ReadSingle();
-            _ = r.ReadSingle();
-            _ = r.ReadSingle();
-            _ = r.ReadSingle();
-        }
-        bool onGround = r.ReadBoolean();
-        return (entityId, x, y, z, onGround);
+        // One of the highest-volume packages on a busy world, decoded for every
+        // entity the server moves: read the fixed-width fields straight off the
+        // span. A MemoryStream plus BinaryReader per packet was steady receive-
+        // path garbage at cohort scale, and the rotation block is discarded
+        // here, so only the onGround offset depends on the rotation form.
+        var span = body.AsSpan();
+        bool useQ = span[PosAndRotUseQOffset] != 0;
+        int onGroundOffset = useQ
+            ? PosAndRotOnGroundQuatOffset
+            : PosAndRotOnGroundEulerOffset;
+        if (span.Length < onGroundOffset + 1)
+            throw new EndOfStreamException(
+                $"PosAndRot body declares {(useQ ? "quaternion" : "euler")} rotation "
+                + $"but is {span.Length} bytes");
+        return (
+            BinaryPrimitives.ReadInt32LittleEndian(span),
+            BinaryPrimitives.ReadSingleLittleEndian(span.Slice(4)),
+            BinaryPrimitives.ReadSingleLittleEndian(span.Slice(8)),
+            BinaryPrimitives.ReadSingleLittleEndian(span.Slice(12)),
+            span[onGroundOffset] != 0);
     }
 
     public static (int entityId, ushort flags) ParseAliveFlagsBody(byte[] body)
     {
-        using var ms = new MemoryStream(body);
-        using var r = new BinaryReader(ms, Encoding.UTF8);
-        return (r.ReadInt32(), r.ReadUInt16());
+        // Fixed 6-byte body, decoded per alive-flags package on the mock
+        // server's poll loop: no stream and no reader per call.
+        if (body.Length < 6)
+            throw new EndOfStreamException($"AliveFlags body is {body.Length} bytes, want 6");
+        var span = body.AsSpan();
+        return (
+            BinaryPrimitives.ReadInt32LittleEndian(span),
+            BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(4)));
     }
 
     /// <summary>
@@ -1031,12 +1183,7 @@ public static class PackageCodec
     /// </summary>
     public static string VersionLongString(VersionInfo v)
     {
-        string release = v.ReleaseType switch
-        {
-            0 => "Alpha",
-            1 => "V",
-            _ => "V",
-        };
+        string release = v.ReleaseType == 0 ? "Alpha" : "V";
         if (v.ReleaseType == 1 && v.Major >= 3)
         {
             int mid = v.Minor / 10;

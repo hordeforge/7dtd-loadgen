@@ -2,6 +2,9 @@ using System.Diagnostics;
 
 namespace SevenDTD.LoadGen;
 
+// Everything join mode needs: the cohort run itself plus the workload blocks
+// and artifact writers only it calls. AwaitTeardown lives in Program.Support.cs;
+// the fault and artifact IO is RunReport's, shared with the non-CLI layers.
 public static partial class Program
 {
     static int RunJoin(string[] args)
@@ -18,12 +21,15 @@ public static partial class Program
         var observedCvars = new List<string>();
         var observedBuffs = new List<string>();
         string scenarioId = Environment.GetEnvironmentVariable("LOADGEN_SCENARIO_ID") ?? "";
+        // Console lines are the only record of a run until its artifacts land,
+        // and the artifacts carry the scenario id. Echoing it on the run header
+        // is what ties a wall of bot lines back to one stats json / manifest.
+        string scenarioTag = string.IsNullOrEmpty(scenarioId) ? "" : $" scenario={scenarioId}";
         int joinRampMs = 0;
         int count = 1;
         int concurrency = 0;
         double minPassRate = 1.0;
         bool modeSet = false;
-        bool deathSet = false;
         bool timeoutSet = false;
         // Height-test worlds have empty prefabs → no natural zeds; telnet-spawn by default on join.
         bool spawnZombies = true;
@@ -38,12 +44,19 @@ public static partial class Program
                 : "retest";
         int spawnEveryMs = 20_000;
         int spawnPerPlayer = 4;
+        // Telnet wave cadence floors: a faster cadence is never run, and the
+        // effective value is logged when a request lands under the floor.
+        const int MinSpawnEveryMs = 5_000;
+        const int MinHordeEveryMs = 15_000;
         string spawnEntity = "zombieBoe";
         // Benchmark mode: joins settle during warm-up, the measurement window is
         // [warmupMs, warmupMs+windowMs) after the cohort start, and the stats-json
         // gets a bench block (window counts + active-client curve). 0 = disabled.
         int benchWarmupMs = 30_000;
         int benchWindowMs = 0;
+        // Suppress per-client progress on stdout; the summary, warnings and
+        // every artifact path keep writing.
+        bool quiet = false;
         // Wandering hordes: periodic scout-horde bursts that spawn at distance and
         // path in as a group. 0 = off. Slower cadence than the per-player trickle.
         int hordeEveryMs = 0;
@@ -67,12 +80,10 @@ public static partial class Program
             case "probe": // one bot, bounded steps, no death: join + handshake health
                 count = 1; concurrency = 1; opt.ActionCount = 20;
                 opt.TimeoutMs = 120_000; timeoutSet = true;
-                deathSet = true; opt.Death = ActionLoop.DeathMethod.None;
                 break;
             case "join-burst": // many simultaneous joins, short steps, no death
                 count = 24; concurrency = 24; opt.ActionCount = 10;
                 opt.TimeoutMs = 120_000; timeoutSet = true;
-                deathSet = true; opt.Death = ActionLoop.DeathMethod.None;
                 break;
             case "steady-wander": // endless wander for a soak window
                 count = 8; concurrency = 8; opt.ActionCount = 0;
@@ -81,13 +92,13 @@ public static partial class Program
             case "death-soak": // combat + self-kill + respawn loop
                 count = 6; concurrency = 6; opt.ActionCount = 60;
                 opt.Mode = ActionLoop.BotMode.Combat; modeSet = true;
-                opt.Death = ActionLoop.DeathMethod.Suicide; deathSet = true;
+                opt.Death = ActionLoop.DeathMethod.Suicide;
                 opt.Respawn = true; opt.MaxLives = 0;
                 opt.TimeoutMs = 600_000; timeoutSet = true;
                 break;
             case "mixed": // weighted wander/combat mix with deaths and respawns
                 count = 12; concurrency = 12; opt.Mode = ActionLoop.BotMode.Mixed; modeSet = true;
-                opt.Death = ActionLoop.DeathMethod.Suicide; deathSet = true;
+                opt.Death = ActionLoop.DeathMethod.Suicide;
                 opt.Respawn = true;
                 opt.TimeoutMs = 600_000; timeoutSet = true;
                 break;
@@ -104,18 +115,20 @@ public static partial class Program
                 break;
             default:
                 Console.Error.WriteLine(
-                    $"FAIL: unknown --profile '{profile}' (probe|join-burst|steady-wander|death-soak|mixed|bench)");
-                return 3;
+                    $"FAIL: unknown --profile '{profile}' (probe|join-burst|steady-wander|death-soak|mixed|bench) (see --help)");
+                return 2;
         }
 
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--host" && i + 1 < args.Length) opt.Host = args[++i];
             else if (args[i] == "--port" && i + 1 < args.Length) opt.Port = int.Parse(args[++i]);
-            else if (args[i] is "--key" or "--password") return SecretFlagRemoved(args[i], "LOADGEN_KEY");
             else if (args[i] == "--timeout" && i + 1 < args.Length)
             {
-                opt.TimeoutMs = int.Parse(args[++i]);
+                if (!TryParseTimeoutMs(args[++i], out int timeoutMs))
+                    return InvalidArg("--timeout", args[i],
+                        $"a positive millisecond value up to {MaxTimeoutMs} (~24.9 days)");
+                opt.TimeoutMs = timeoutMs;
                 timeoutSet = true;
             }
             else if (args[i] == "--log" && i + 1 < args.Length) logPath = args[++i];
@@ -126,22 +139,30 @@ public static partial class Program
             else if (args[i] == "--run-manifest" && i + 1 < args.Length) runManifestPath = args[++i];
             else if (args[i] == "--scenario-id" && i + 1 < args.Length) scenarioId = args[++i];
             else if (args[i] == "--ramp-ms" && i + 1 < args.Length)
-                // Clamp: i*joinRampMs must not overflow the Task.Delay cast at scale.
-                joinRampMs = Math.Clamp(int.Parse(args[++i]), 0, 3_600_000);
-            else if (args[i] == "--id" && i + 1 < args.Length) opt.ClientId = int.Parse(args[++i]);
+            {
+                if (!TryParseRampMs(args[++i], out int rampMs))
+                    return InvalidArg("--ramp-ms", args[i],
+                        $"an integer 0..{MaxRampMs} (per-bot join stagger)");
+                joinRampMs = rampMs;
+            }
+            else if (args[i] == "--id" && i + 1 < args.Length)
+            {
+                if (!TryParseClientId(args[++i], out int clientId))
+                    return InvalidArg("--id", args[i], $"an integer 0..{MaxClientId}");
+                opt.ClientId = clientId;
+            }
             else if (args[i] == "--name" && i + 1 < args.Length) opt.PlayerName = args[++i];
             else if (args[i] == "--actions" && i + 1 < args.Length) opt.ActionCount = int.Parse(args[++i]);
             else if (args[i] == "--seed" && i + 1 < args.Length) opt.ActionSeed = int.Parse(args[++i]);
             else if (args[i] == "--count" && i + 1 < args.Length) count = int.Parse(args[++i]);
             else if (args[i] == "--concurrency" && i + 1 < args.Length) concurrency = int.Parse(args[++i]);
-            else if (args[i] == "--min-pass-rate" && i + 1 < args.Length) minPassRate = double.Parse(args[++i]);
-            else if (args[i] == "--no-actions") opt.SkipActions = true;
-            else if (args[i] == "--mixed-actions")
+            else if (args[i] == "--min-pass-rate" && i + 1 < args.Length)
             {
-                opt.WanderUntilDeath = false;
-                opt.Mode = ActionLoop.BotMode.Mixed;
-                modeSet = true;
+                if (!TryParseMinPassRate(args[++i], out double parsedRate))
+                    return InvalidArg("--min-pass-rate", args[i], "a fraction between 0 and 1");
+                minPassRate = parsedRate;
             }
+            else if (args[i] == "--no-actions") opt.SkipActions = true;
             else if (args[i] == "--max-dynamite" && i + 1 < args.Length)
             {
                 opt.MaxDynamitePerLife = int.Parse(args[++i]);
@@ -149,31 +170,36 @@ public static partial class Program
             }
             else if ((args[i] == "--mode" || args[i] == "--bot-mode") && i + 1 < args.Length)
             {
-                if (ActionLoop.TryParseMode(args[++i], out var mode))
-                {
-                    opt.Mode = mode;
-                    opt.WanderUntilDeath = mode == ActionLoop.BotMode.Wander;
-                    modeSet = true;
-                }
+                string flag = args[i];
+                string raw = args[++i];
+                // An unparsable mode used to fall through as wander, so a typo
+                // silently ran a different workload than the script asked for.
+                if (!ActionLoop.TryParseMode(raw, out var mode))
+                    return InvalidArg(flag, raw, ModeList);
+                opt.Mode = mode;
+                modeSet = true;
             }
             else if (args[i] == "--bot-mix" && i + 1 < args.Length)
             {
-                foreach (var part in args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                string raw = args[++i];
+                foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries))
                 {
                     var kv = part.Split(':');
                     if (kv.Length == 2 && ActionLoop.TryParseMode(kv[0].Trim(), out var m)
                         && int.TryParse(kv[1].Trim(), out var w) && w > 0)
                         botMix.Add((m, w));
                 }
-                if (botMix.Count > 0) modeSet = true;
+                if (botMix.Count == 0)
+                    return InvalidArg("--bot-mix", raw,
+                        "mode:weight pairs with a positive weight, e.g. traverse:35,combat:20; modes: " + ModeList);
+                modeSet = true;
             }
             else if (args[i] == "--death" && i + 1 < args.Length)
             {
-                if (ActionLoop.TryParseDeath(args[++i], out var death))
-                {
-                    opt.Death = death;
-                    deathSet = true;
-                }
+                string raw = args[++i];
+                if (!ActionLoop.TryParseDeath(raw, out var death))
+                    return InvalidArg("--death", raw, DeathList);
+                opt.Death = death;
             }
             else if (args[i] == "--pace-ms" && i + 1 < args.Length)
                 opt.PaceMs = int.Parse(args[++i]);
@@ -182,7 +208,6 @@ public static partial class Program
             else if (args[i] == "--no-kill-fallback") killFallback = false;
             else if (args[i] == "--kill-fallback") killFallback = true;
             else if (args[i] == "--telnet-port" && i + 1 < args.Length) telnetPort = int.Parse(args[++i]);
-            else if (args[i] == "--telnet-password") return SecretFlagRemoved(args[i], "LOADGEN_TELNET_PASSWORD");
             else if (args[i] == "--telnet-host" && i + 1 < args.Length) telnetHost = args[++i];
             else if (args[i] == "--horde-every-ms" && i + 1 < args.Length) hordeEveryMs = int.Parse(args[++i]);
             else if (args[i] == "--horde-waves" && i + 1 < args.Length) hordeWaves = int.Parse(args[++i]);
@@ -196,9 +221,15 @@ public static partial class Program
             else if (args[i] == "--respawn-timeout-ms" && i + 1 < args.Length) opt.RespawnTimeoutMs = int.Parse(args[++i]);
             else if (args[i] == "--bench-warmup-ms" && i + 1 < args.Length) benchWarmupMs = int.Parse(args[++i]);
             else if (args[i] == "--bench-window-ms" && i + 1 < args.Length) benchWindowMs = int.Parse(args[++i]);
+            else if (args[i] == "--quiet") quiet = true;
         }
 
-        if (count < 1) count = 1;
+        // A 0 or negative cohort was raised to 1 in silence, so a typo in
+        // LOADGEN_COUNT or --count produced a one-bot run whose summary and
+        // stats json read downstream as a measured result. The cohort is the
+        // headline number of a load run: reject it.
+        if (!IsValidCount(count))
+            return InvalidArg("--count", count.ToString(), "an integer 1 or more (bots in the cohort)");
 
         // Demolition's raised per-life cap applies only when the caller did not
         // pin one: an explicit --max-dynamite N bounds charges per life for
@@ -235,6 +266,14 @@ public static partial class Program
         using var eventWriterOwned = eventWriter;
         if (!IsValidPort(telnetPort))
             return InvalidArg("--telnet-port", telnetPort.ToString(), "an integer 1..65535");
+        // Every --spawn-entity entry is interpolated into a level-0 admin
+        // command, so a value carrying extra arguments must be rejected here
+        // rather than silently dropped at the console.
+        string[] spawnEntityParts = spawnEntity.Split(',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (spawnEntityParts.Any(p => !TelnetAdmin.IsSafeCommandToken(p)))
+            return InvalidArg("--spawn-entity", spawnEntity,
+                "a comma-separated list matching [A-Za-z0-9._-]+ per entry");
         if (!IsValidMinPassRate(minPassRate))
             return InvalidArg("--min-pass-rate", minPassRate.ToString(), "a fraction between 0 and 1");
         if (opt.TimeoutMs <= 0)
@@ -243,6 +282,33 @@ public static partial class Program
             return InvalidArg("--respawn-delay-ms", opt.RespawnDelayMs.ToString(), ">= 0");
         if (opt.RespawnTimeoutMs <= 0)
             return InvalidArg("--respawn-timeout-ms", opt.RespawnTimeoutMs.ToString(), "a positive millisecond value");
+        // 0 is the documented "off"/"endless" sentinel for every knob below, so
+        // only a negative value is a defect. Each one failed differently when
+        // it slipped through: --bench-window-ms -1 made the bench block vanish
+        // while the run still printed a summary, --spawn-per-player -4 built a
+        // nonsense telnet console command, --actions -1 is indistinguishable
+        // from "endless" downstream and reached stats json as actions: -1.
+        if (opt.ActionCount < 0)
+            return InvalidArg("--actions", opt.ActionCount.ToString(), "an action count >= 0 (0 = until the timeout)");
+        if (!IsValidPaceMs(opt.PaceMs))
+            return InvalidArg("--pace-ms", opt.PaceMs.ToString(),
+                $"an integer {UnsetPaceMs} (bot mode default) or more");
+        if (benchWarmupMs < 0)
+            return InvalidArg("--bench-warmup-ms", benchWarmupMs.ToString(), ">= 0");
+        if (benchWindowMs < 0)
+            return InvalidArg("--bench-window-ms", benchWindowMs.ToString(), ">= 0 (0 disables the bench block)");
+        if (spawnEveryMs < 0)
+            return InvalidArg("--spawn-every-ms", spawnEveryMs.ToString(), ">= 0 (0 disables the zombie trickle)");
+        if (spawnPerPlayer < 0)
+            return InvalidArg("--spawn-per-player", spawnPerPlayer.ToString(), ">= 0 (zombies per player per wave)");
+        if (hordeEveryMs < 0)
+            return InvalidArg("--horde-every-ms", hordeEveryMs.ToString(), ">= 0 (0 disables scout hordes)");
+        if (hordeWaves < 0)
+            return InvalidArg("--horde-waves", hordeWaves.ToString(), ">= 0 (waves per horde burst)");
+        if (opt.MaxDynamitePerLife < 0)
+            return InvalidArg("--max-dynamite", opt.MaxDynamitePerLife.ToString(), ">= 0 (0 denies dynamite)");
+        if (opt.MaxLives < 0)
+            return InvalidArg("--max-lives", opt.MaxLives.ToString(), ">= 0 (0 = respawn forever)");
         // Join bots are long-lived players and never free their slot, so
         // concurrency is the live-player cap. Default it to count (every bot a
         // simultaneous player; --ramp-ms staggers the joins). Warn loudly if the
@@ -251,19 +317,16 @@ public static partial class Program
         if (concurrency <= 0)
             concurrency = count;
         else if (concurrency < count)
-            Console.WriteLine(
-                $"[{DateTime.UtcNow:O}] WARN --concurrency {concurrency} < --count {count}: only "
+            Console.WriteLine(RunReport.Event("WARN",
+                $"--concurrency {concurrency} < --count {count}: only "
                 + $"{concurrency} bots will be live at once; long-lived join bots never free slots. "
-                + $"Use --concurrency {count} (or omit it) for {count} simultaneous players.");
+                + $"Use --concurrency {count} (or omit it) for {count} simultaneous players."));
 
         // Default: wander endlessly until zombies/rad/water/server kill the bot (no client self-kill).
         if (!modeSet)
         {
             opt.Mode = ActionLoop.BotMode.Wander;
-            opt.WanderUntilDeath = true;
         }
-        if (!deathSet)
-            opt.Death = ActionLoop.DeathMethod.None;
 
         // Wall-clock budget: long for endless world-death walks; short estimate when --actions N set.
         if (!timeoutSet)
@@ -285,20 +348,29 @@ public static partial class Program
             }
         }
 
-        opt.CohortSize = count;
-
         using var spawnCts = new CancellationTokenSource();
+        // One shared console for the whole cohort's per-life grants. The bot
+        // enqueues and keeps walking: a synchronous telnet round trip inside
+        // the life loop cost every bot its action loop once per life.
+        using var provisioner = new TelnetProvisioner(
+            () => new TelnetAdmin(telnetHost, telnetPort, telnetPassword, Console.WriteLine),
+            Console.Error.WriteLine);
         Task? spawnTask = null;
         if (spawnZombies)
         {
-            Console.WriteLine(
-                $"[{DateTime.UtcNow:O}] ZOMBIE_SPAWN telnet={telnetHost}:{telnetPort} " +
-                $"everyMs={spawnEveryMs} perPlayer={spawnPerPlayer} entity={spawnEntity}");
+            int spawnIntervalMs = Math.Max(MinSpawnEveryMs, spawnEveryMs);
+            Console.WriteLine(RunReport.Event("INFO",
+                $"ZOMBIE_SPAWN telnet={telnetHost}:{telnetPort} " +
+                $"everyMs={spawnIntervalMs} perPlayer={spawnPerPlayer} entity={spawnEntity}"));
+            if (spawnIntervalMs != spawnEveryMs)
+                Console.WriteLine(RunReport.Event("WARN",
+                    $"--spawn-every-ms {spawnEveryMs} raised to the " +
+                    $"{MinSpawnEveryMs} ms floor (a faster wave cadence is not run)"));
             // First wave after bots have had a chance to join.
             spawnTask = RunTelnetPressureLoop("spawn", spawnCts.Token,
-                startDelayMs: 8_000, intervalMs: Math.Max(5_000, spawnEveryMs),
+                startDelayMs: 8_000, intervalMs: spawnIntervalMs,
                 errorBackoffMs: 10_000,
-                () => new TelnetAdmin(telnetHost, telnetPort, telnetPassword, Console.WriteLine)
+                log => new TelnetAdmin(telnetHost, telnetPort, telnetPassword, log)
                 {
                     KillFallback = killFallback,
                 },
@@ -329,14 +401,22 @@ public static partial class Program
         Task? hordeTask = null;
         if (hordeEveryMs > 0)
         {
-            Console.WriteLine(
-                $"[{DateTime.UtcNow:O}] WANDERING_HORDE telnet={telnetHost}:{telnetPort} "
-                + $"everyMs={hordeEveryMs} waves={hordeWaves}");
+            int hordeIntervalMs = Math.Max(MinHordeEveryMs, hordeEveryMs);
+            Console.WriteLine(RunReport.Event("INFO",
+                $"WANDERING_HORDE telnet={telnetHost}:{telnetPort} "
+                + $"everyMs={hordeIntervalMs} waves={hordeWaves}"));
+            if (hordeIntervalMs != hordeEveryMs)
+                Console.WriteLine(RunReport.Event("WARN",
+                    $"--horde-every-ms {hordeEveryMs} raised to the " +
+                    $"{MinHordeEveryMs} ms floor (a faster horde cadence is not run)"));
+            // Each wave opens a fresh telnet session, so the rotation cursor
+            // lives here rather than on the (per-wave) admin.
+            int hordeCursor = 0;
             hordeTask = RunTelnetPressureLoop("horde", spawnCts.Token,
-                startDelayMs: 20_000, intervalMs: Math.Max(15_000, hordeEveryMs),
+                startDelayMs: 20_000, intervalMs: hordeIntervalMs,
                 errorBackoffMs: 15_000,
-                () => new TelnetAdmin(telnetHost, telnetPort, telnetPassword, Console.WriteLine),
-                admin => admin.SpawnWanderingHorde(hordeWaves, 2));
+                log => new TelnetAdmin(telnetHost, telnetPort, telnetPassword, log),
+                admin => admin.SpawnWanderingHorde(hordeWaves, 2, ref hordeCursor));
         }
 
         // Per-bot session: rejoin on early disconnect until overall wall clock expires.
@@ -372,9 +452,6 @@ public static partial class Program
                     ActionSeed = opt.ActionSeed,
                     ClientId = clientId,
                     SkipActions = opt.SkipActions,
-                    // GameJoinClient converts Wander+!WanderUntilDeath to Mixed;
-                    // Mode is always clientMode here, so pass the flag through.
-                    WanderUntilDeath = opt.WanderUntilDeath,
                     Mode = clientMode,
                     MaxDynamitePerLife = clientDynamite,
                     Death = opt.Death,
@@ -387,30 +464,7 @@ public static partial class Program
                     LocalBindIp = GameJoinClient.LoopbackBindFor(clientId, attempt),
                     Bench = bench,
                     OnLifeStarted = entityId =>
-                    {
-                        try
-                        {
-                            using var admin = new TelnetAdmin(telnetHost, telnetPort, telnetPassword, log);
-                            if (admin.Connect())
-                            {
-                                string response = admin.Exec($"give {entityId} thrownDynamite 3");
-                                log?.Invoke($"[{DateTime.UtcNow:O}] DYNAMITE_GIVE entity={entityId} count=3 response={response.Trim()}");
-                            }
-                            else
-                            {
-                                // Connect() already logged when a bot log exists; most
-                                // cohort members have none, so route to stderr like the
-                                // catch below or the missing dynamite load is invisible.
-                                (log ?? Console.Error.WriteLine)(
-                                    $"[{DateTime.UtcNow:O}] DYNAMITE_GIVE entity={entityId} telnet connect failed {telnetHost}:{telnetPort}");
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            (log ?? Console.Error.WriteLine)(
-                                $"[{DateTime.UtcNow:O}] DYNAMITE_GIVE entity={entityId} failed={ex.GetType().Name}: {ex.Message}");
-                        }
-                    },
+                        provisioner.Enqueue($"give {entityId} thrownDynamite 3", entityId, log),
                     Log = log,
                     StateObserver = stateObserver,
                 };
@@ -425,37 +479,40 @@ public static partial class Program
                     // log is null for most cohort members; route to stderr so the
                     // fault is never invisible (summary only carries the count).
                     (log ?? Console.Error.WriteLine)(
-                        $"[{DateTime.UtcNow:O}] join#{clientId} EX: {ex.GetType().Name}: {ex.Message}");
+                        RunReport.FaultLine($"join#{clientId} attempt {attempt}", ex));
                 }
                 last = c.State;
                 totals.AddCounters(last);
-                if (attempt > 1) totals.RejoinCount++; // every retry past the first is a rejoin
+                if (attempt > 1) totals.RejoinCount++;
 
                 // Intentional end of budget (walked until timeout) or hard fail without join.
                 // Recompute remaining fresh: a join attempt can burn most of the
                 // budget, so the pre-attempt value would let the loop overshoot.
-                string cause = last.DeathCause ?? "none";
+                DeathCause cause = last.DeathCause;
                 long remainMs = opt.TimeoutMs - sessionSw.ElapsedMilliseconds;
-                if (cause is "timeout_alive" || remainMs < 15_000)
+                if (cause == DeathCause.TimeoutAlive || remainMs < 15_000)
                     break;
                 // Backoff + deterministic per-client jitter so 1000 bots that fail
                 // together do not retry in unison (thundering herd on the server).
                 // clientId-based jitter keeps runs reproducible (no RNG).
                 int backoff(int baseMs, int step) =>
                     (int)Math.Min(15_000, baseMs + attempt * step + clientId % 500);
-                if (last.EverJoined && (last.Stage == JoinStage.Disconnected || cause is "server_disconnect"))
+                if (last.EverJoined && (last.Stage == JoinStage.Disconnected
+                    || cause == DeathCause.ServerDisconnect))
                 {
                     log?.Invoke(
-                        $"[{DateTime.UtcNow:O}] REJOIN client={clientId} attempt={attempt} " +
-                        $"cause={cause} remainingMs={remainMs}");
+                        RunReport.Event("INFO",
+                        $"REJOIN client={clientId} attempt={attempt} " +
+                        $"cause={DeathCauseNames.Of(cause)} remainingMs={remainMs}"));
                     Thread.Sleep(backoff(2_000, 500));
                     continue;
                 }
                 if (!last.EverJoined)
                 {
                     log?.Invoke(
-                        $"[{DateTime.UtcNow:O}] REJOIN client={clientId} attempt={attempt} " +
-                        $"no_join stage={last.Stage} remainingMs={remainMs}");
+                        RunReport.Event("INFO",
+                        $"REJOIN client={clientId} attempt={attempt} " +
+                        $"no_join stage={last.Stage} remainingMs={remainMs}"));
                     Thread.Sleep(backoff(3_000, 750));
                     continue;
                 }
@@ -468,10 +525,11 @@ public static partial class Program
 
         // Shared stats-json body for single- and multi-bot runs so the schema
         // cannot drift between the two writers (ping evidence included in both).
-        Dictionary<string, object?> BuildStatsPayload(int total, int pass, in CohortCounters c)
+        Dictionary<string, object?> BuildStatsPayload(int total, int pass, in CohortCounters c, IEnumerable<int> joinSamples)
         {
             double rate = total == 0 ? 0 : (double)pass / total;
             var ping = PingStats.Summary();
+            var (joinCount, joinP50, joinP95, joinMax) = JoinLatency.Summary(joinSamples);
             return new Dictionary<string, object?>
             {
                 ["schema"] = "7dtd.loadgen.stats.v1",
@@ -494,6 +552,7 @@ public static partial class Program
                 ["looks"] = c.Looks,
                 ["chats"] = c.Chats,
                 ["breaks"] = c.Breaks,
+                ["dynamite"] = c.Dynamite,
                 ["attacks"] = c.Attacks,
                 ["drowns"] = c.Drowns,
                 ["suicides"] = c.Suicides,
@@ -510,74 +569,106 @@ public static partial class Program
                     spawnZombies, killFallback, spawnEntity, spawnPerPlayer,
                     spawnEveryMs, hordeEveryMs, hordeWaves),
                 ["pingSamples"] = ping.count,
+                // Above 1 the ping store is decimated, one sample in
+                // pingSampleStride: pingAvgMs and the spike count below are
+                // scaled back up by it, the percentiles are not.
+                ["pingSampleStride"] = ping.stride,
+                ["joinMsSamples"] = joinCount,
+                ["joinMsP50"] = joinP50,
+                ["joinMsP95"] = joinP95,
+                ["joinMsMax"] = joinMax,
                 ["pingAvgMs"] = Math.Round(ping.avg, 1),
                 ["pingP50Ms"] = ping.p50,
                 ["pingP95Ms"] = ping.p95,
                 ["pingMaxMs"] = ping.max,
                 ["pingSpikesOver150Ms"] = ping.spikes,
+                // Per-life dynamite grants the shared telnet console never
+                // received. The queue drops its oldest entries when the cohort
+                // outruns the console, and a dropped grant is a bot that walked
+                // its whole life unarmed: without this field a run that
+                // under-delivered its world pressure is indistinguishable from
+                // one that delivered all of it, and the two compare equal.
+                ["provisionDropped"] = provisioner.Dropped,
             };
-        }
-
-        /// <summary>One run manifest client row (shared by the single- and
-        /// multi-bot writers so the schema cannot drift).</summary>
-        static Dictionary<string, object?> ManifestClientRow(int id, int rc, JoinStateMachine s) => new()
-        {
-            ["id"] = id,
-            ["rc"] = rc,
-            ["mode"] = s.BotModeName,
-            ["entityId"] = s.EntityId,
-            ["walks"] = s.WalkActions,
-            ["deaths"] = s.DeathCount,
-            ["respawns"] = s.RespawnCount,
-            ["died"] = s.Died,
-            ["deathCause"] = s.DeathCause,
-        };
-
-        /// <summary>Join run manifest (schema 7dtd.loadgen.run.v1): cohort payload
-        /// plus one row per bot. Shared by the single- and multi-bot paths so a
-        /// --run-manifest request is honored at any cohort size.</summary>
-        void WriteJoinManifest(Dictionary<string, object?> payload, IEnumerable<(int id, int rc, JoinStateMachine s)> rows)
-        {
-            var run = new Dictionary<string, object?>
-            {
-                ["schema"] = "7dtd.loadgen.run.v1",
-                ["kind"] = "join",
-                ["scenarioId"] = string.IsNullOrEmpty(scenarioId) ? null : scenarioId,
-                ["cohort"] = payload,
-                ["clients"] = rows.OrderBy(r => r.id).Select(r => ManifestClientRow(r.id, r.rc, r.s)).ToList(),
-                ["product"] = new Dictionary<string, object?>
-                {
-                    ["name"] = "RealEarth",
-                    ["priorityFocus"] = "P0-P1",
-                    ["notes"] = "Tall Y + inject soak when dedicated expanded",
-                },
-            };
-            WriteArtifact("run_manifest", runManifestPath, () =>
-                File.WriteAllText(runManifestPath,
-                    System.Text.Json.JsonSerializer.Serialize(run, ArtifactJsonOpts) + "\n"));
         }
 
         if (count == 1)
         {
-            var lines = new List<string>();
-            Action<string> log = s => { Console.WriteLine(s); lines.Add(s); };
-            var (rc, sm) = RunWithRejoin(opt.ClientId, log);
+            // Same run header as the cohort lane: a single-bot run also produces
+            // a stats json and a manifest, and its console lines have to name
+            // the run they belong to.
+            Console.WriteLine(RunReport.Event("INFO",
+                $"JOIN_LOAD count=1 concurrency=1 host={opt.Host}:{opt.Port} " +
+                $"mode={opt.Mode} death={opt.Death} actions={opt.ActionCount} seed={opt.ActionSeed} " +
+                $"timeoutMs={opt.TimeoutMs}{scenarioTag} bind={opt.LocalBindIp ?? "0.0.0.0"}"));
+            var lines = new RunLogBuffer();
+            // --quiet drops the console echo only; --log still gets every line.
+            // The delegate is shared: the bot's loop calls it, and so does the
+            // telnet provisioner's worker (each life hands it the same delegate
+            // through OnLifeStarted), so the buffer is synchronized, not a bare
+            // list.
+            Action<string> log = s =>
+            {
+                if (!quiet) Console.WriteLine(s);
+                lines.Add(s);
+            };
+            int rc;
+            JoinStateMachine sm;
+            try
+            {
+                (rc, sm) = RunWithRejoin(opt.ClientId, log);
+            }
+            catch (Exception ex)
+            {
+                // Same shape as the multi-bot lane below: a faulting session is
+                // booked as a failed bot, not allowed to skip the teardown, the
+                // stats json and the PASS/FAIL line that are this lane's
+                // automation contract. The breadcrumb goes to the artifact too,
+                // because --quiet drops the console echo.
+                string fault = RunReport.FaultText("join session", ex);
+                log($"FAIL session: {fault}");
+                Console.Error.WriteLine(RunReport.FaultLine("join session", ex));
+                sm = new JoinStateMachine
+                {
+                    EntityId = -1,
+                    DeathCause = DeathCause.Exception,
+                    BotModeName = opt.Mode.ToString(),
+                };
+                sm.Fail("exception");
+                rc = 1;
+            }
             spawnCts.Cancel();
             AwaitTeardown("zombie_spawn", spawnTask);
             AwaitTeardown("wandering_horde", hordeTask);
+            // Drain the shared provisioner before the artifacts are written:
+            // it is a background thread holding a reference to the same log
+            // delegate, and it exits only after the grants still queued have
+            // been executed, so this is what makes the log complete instead of
+            // a snapshot that races the last few PROVISION lines. Idempotent.
+            provisioner.Dispose();
             if (!string.IsNullOrEmpty(logPath))
-                WriteArtifact("log", logPath, () => File.WriteAllLines(logPath, lines));
+                RunReport.WriteArtifact("log", logPath, () => RunReport.WriteLines(logPath, lines.Snapshot()));
             // Single-bot runs still write stats-json (and the run manifest when
             // asked) so the bench lane evidence is uniform (probe-15s/join-fast/
             // join-probe/horde-lite are count=1).
-            var payload1 = BuildStatsPayload(1, rc == 0 ? 1 : 0, CohortCounters.FromState(sm));
+            var payload1 = BuildStatsPayload(1, rc == 0 ? 1 : 0, CohortCounters.FromState(sm), new[] { sm.JoinMs });
             if (!string.IsNullOrEmpty(statsJsonPath))
-                WriteArtifact("stats", statsJsonPath, () =>
+                RunReport.WriteArtifact("stats", statsJsonPath, () =>
                     File.WriteAllText(statsJsonPath,
                         System.Text.Json.JsonSerializer.Serialize(payload1, ArtifactJsonOpts) + "\n"));
             if (!string.IsNullOrEmpty(runManifestPath))
-                WriteJoinManifest(payload1, new[] { (opt.ClientId, rc, sm) });
-            return rc;
+                WriteJoinManifest(runManifestPath, scenarioId, payload1, new[] { (opt.ClientId, rc, sm) });
+            // The pass-rate gate is the exit-code contract at every cohort size:
+            // a single bot that failed is 0/1, which a 0 bar passes.
+            double singlePassRate = rc == 0 ? 1.0 : 0.0;
+            if (JoinGatePass(rc == 0 ? 1 : 0, 1, minPassRate))
+            {
+                Console.WriteLine("PASS: join total=1 passRate=100.00%");
+                return 0;
+            }
+            Console.Error.WriteLine(
+                $"FAIL: passRate={ArtifactFormat.Percent(singlePassRate)} < minPassRate={ArtifactFormat.Percent(minPassRate)}");
+            return 1;
         }
 
         // Each bot's RunWithRejoin is synchronous and blocks its pool thread for the
@@ -591,20 +682,21 @@ public static partial class Program
         ThreadPool.SetMinThreads(concurrency + 16, Math.Max(minIocp, concurrency + 16));
 
         // Multi join: unique 127.x.x.x binds + bounded concurrency (dedicated rate-limit is per IP)
-        Console.WriteLine(
-            $"[{DateTime.UtcNow:O}] JOIN_LOAD count={count} concurrency={concurrency} " +
+        Console.WriteLine(RunReport.Event("INFO",
+            $"JOIN_LOAD count={count} concurrency={concurrency} " +
             $"host={opt.Host}:{opt.Port} actions={opt.ActionCount} mode={opt.Mode} death={opt.Death} " +
+            $"seed={opt.ActionSeed}{scenarioTag} " +
             $"timeoutMs={opt.TimeoutMs} spawnZombies={spawnZombies} killFallback={killFallback} " +
-            $"bind=127.x multi-ip");
+            $"bind=127.x multi-ip"));
         // killFallback only takes effect inside the telnet spawn loop, so the
         // pressure warning fires on spawnZombies alone.
         if (spawnZombies)
-            Console.WriteLine(
-                $"[{DateTime.UtcNow:O}] WARNING: server-side pressure active - " +
+            Console.WriteLine(RunReport.Event("WARN",
+                "server-side pressure active - " +
                 "telnet zombie spawning" +
                 (killFallback ? " and admin kill fallback" : "") +
                 ". These modify the world and raise server load; use --no-spawn-zombies " +
-                "and/or --no-kill-fallback for a pure join/action measurement.");
+                "and/or --no-kill-fallback for a pure join/action measurement."));
         // Per-bot outcome: the session's final state snapshot already carries the
         // aggregate counters (RunWithRejoin folds every rejoin attempt into it),
         // so storing the object keeps one source of truth for the summary,
@@ -616,18 +708,20 @@ public static partial class Program
         var benchCts = new CancellationTokenSource();
         Task? benchSampler = null;
         if (bench != null)
-            benchSampler = Task.Run(async () =>
         {
-            try
+            benchSampler = Task.Run(async () =>
             {
-                while (!benchCts.IsCancellationRequested)
+                try
                 {
-                    bench.SampleActive(running.Count);
-                    await Task.Delay(1000, benchCts.Token).ConfigureAwait(false);
+                    while (!benchCts.IsCancellationRequested)
+                    {
+                        bench.SampleActive(running.Count);
+                        await Task.Delay(1000, benchCts.Token).ConfigureAwait(false);
+                    }
                 }
-            }
-            catch (OperationCanceledException) { /* normal stop */ }
-        });
+                catch (OperationCanceledException) { /* normal stop */ }
+            });
+        }
         var tasks = Enumerable.Range(0, count).Select(i => Task.Run(async () =>
         {
             if (joinRampMs > 0 && count > 1)
@@ -637,7 +731,7 @@ public static partial class Program
             running.TryAdd(id, 0);
             try
             {
-                Action<string>? log = i < 3 ? Console.WriteLine : null;
+                Action<string>? log = i < 3 && !quiet ? Console.WriteLine : null;
                 try
                 {
                     var (rc, s) = RunWithRejoin(id, log);
@@ -647,12 +741,11 @@ public static partial class Program
                 {
                     // Unconditional: a cohort-wide fault must never be invisible
                     // just because the bot's console log was throttled off.
-                    Console.Error.WriteLine(
-                        $"[{DateTime.UtcNow:O}] join#{id} EX: {ex.GetType().Name}: {ex.Message}");
+                    Console.Error.WriteLine(RunReport.FaultLine($"join#{id} session", ex));
                     var failState = new JoinStateMachine
                     {
                         EntityId = -1,
-                        DeathCause = "exception",
+                        DeathCause = DeathCause.Exception,
                         BotModeName = opt.Mode.ToString(),
                     };
                     failState.Fail("exception");
@@ -661,13 +754,31 @@ public static partial class Program
             }
             finally { running.TryRemove(id, out _); gate.Release(); }
         })).ToArray();
-        Task.WaitAll(tasks);
+        try
+        {
+            Task.WaitAll(tasks);
+        }
+        catch (AggregateException ex)
+        {
+            // Every per-bot body catches and records its own fault, so reaching
+            // here means the fault was outside it (ramp delay, semaphore). The
+            // teardown and the artifact writes below must still run: skipping
+            // them ends the process on a stack trace with no PASS/FAIL line and
+            // leaves the spawn, horde and bench tasks running.
+            Console.Error.WriteLine(RunReport.FaultLine("cohort wait", ex));
+        }
         benchCts.Cancel();
         AwaitTeardown("bench_sampler", benchSampler);
         bench?.SampleActive(0); // final sample so the curve shows the ramp-down
         spawnCts.Cancel();
         AwaitTeardown("zombie_spawn", spawnTask);
         AwaitTeardown("wandering_horde", hordeTask);
+        // Drain the shared provisioner before the cohort artifacts are written:
+        // it outlives the bot tasks, holds a reference to the same log delegate
+        // it was handed per life, and only exits once its queued grants have
+        // been executed. Idempotent, and the using above still covers the early
+        // returns above.
+        provisioner.Dispose();
 
         int pass = results.Count(r => r.rc == 0);
         // One pass folds every bot's final snapshot (RunWithRejoin already
@@ -677,56 +788,62 @@ public static partial class Program
         double rate = count == 0 ? 0 : (double)pass / count;
 
         var byCause = results
-            .GroupBy(r => string.IsNullOrEmpty(r.s.DeathCause) ? "none" : r.s.DeathCause)
+            .GroupBy(r => r.s.DeathCause)
             .OrderByDescending(g => g.Count())
-            .Select(g => $"{g.Key}={g.Count()}")
+            .Select(g => $"{DeathCauseNames.Of(g.Key)}={g.Count()}")
             .ToList();
-        int worldKilled = results.Count(r => r.s.DeathCause is "world_killed" or "world_death");
-        int worldDrown = results.Count(r => r.s.DeathCause is "world_drown");
-        int worldRad = results.Count(r => r.s.DeathCause is "world_radiation");
-        int timedOut = results.Count(r => r.s.DeathCause is "timeout_alive");
-        int disc = results.Count(r => r.s.DeathCause is "server_disconnect");
-        int selfKill = results.Count(r => r.s.DeathCause is "drown_fatal" or "suicide" or "suicide_fallback" or "killed_external");
-        int diedEx = results.Count(r => r.s.DeathCause == "exception");
+        // One cause table for both renderings. The console line and the stats
+        // JSON used to name their buckets separately, so four causes the
+        // console reported were computed and then dropped from the artifact.
+        // The assignment now lives in DeathCauseBuckets, which covers every
+        // DeathCause, so the counts are a partition and sum to the total.
+        var deathBuckets = DeathCauseBuckets.Keys
+            .Select(k => (Key: k, Count: 0)).ToArray();
+        foreach (var r in results)
+            deathBuckets[Array.IndexOf(DeathCauseBuckets.Keys,
+                                       DeathCauseBuckets.KeyOf(r.s.DeathCause))].Count++;
 
+        var (joinCount, joinP50, joinP95, joinMax) = JoinLatency.Summary(results.Select(r => r.s.JoinMs));
         var report =
-            $"JOIN_SUMMARY total={count} pass={pass} fail={count - pass} passRate={rate:P2} mode={opt.Mode} death={opt.Death} respawn={opt.Respawn}\n" +
+            $"JOIN_SUMMARY total={count} pass={pass} fail={count - pass} passRate={ArtifactFormat.Percent(rate)} mode={opt.Mode} death={opt.Death} respawn={opt.Respawn}\n" +
+            $"JOIN_LATENCY joined={joinCount} p50Ms={joinP50} p95Ms={joinP95} maxMs={joinMax}\n" +
             $"JOIN_ACTIONS walks={cohort.Walks} jumps={cohort.Jumps} crouch={cohort.Crouches} aim={cohort.Aims} turn={cohort.Turns} " +
-            $"strafe={cohort.Strafes} look={cohort.Looks} chat={cohort.Chats} break={cohort.Breaks} attack={cohort.Attacks} " +
+            $"strafe={cohort.Strafes} look={cohort.Looks} chat={cohort.Chats} break={cohort.Breaks} " +
+            $"dynamite={cohort.Dynamite} attack={cohort.Attacks} " +
             $"diedClients={cohort.DiedClients} totalDeaths={cohort.TotalDeaths} totalRespawns={cohort.TotalRespawns} " +
             $"totalRejoins={cohort.TotalRejoins}\n" +
             $"DEATH_STATS total={count} died={cohort.DiedClients} alive={count - cohort.DiedClients} " +
-            $"world_killed={worldKilled} world_drown={worldDrown} world_radiation={worldRad} " +
-            $"timeout_alive={timedOut} disconnect={disc} self_kill={selfKill} exception={diedEx}\n" +
+            string.Join(" ", deathBuckets.Select(b => $"{b.Key}={b.Count}")) + "\n" +
             $"DEATH_HISTOGRAM {string.Join(" ", byCause)}\n" +
             string.Join("\n", results.OrderBy(r => r.id).Take(30).Select(r =>
-                $"  id={r.id} rc={r.rc} mode={r.s.BotModeName} entity={r.s.EntityId} w={r.s.WalkActions} j={r.s.JumpActions} " +
+                $"  id={r.id} rc={r.rc} mode={r.s.BotModeName} entity={r.s.EntityId} joinMs={r.s.JoinMs} w={r.s.WalkActions} j={r.s.JumpActions} " +
                 $"deaths={r.s.DeathCount} respawns={r.s.RespawnCount} rejoins={r.s.RejoinCount} " +
-                $"lastDied={r.s.Died} cause={r.s.DeathCause}"));
+                $"lastDied={r.s.Died} cause={DeathCauseNames.Of(r.s.DeathCause)}"));
         if (bench is { } b)
         {
-            var (wStart, wEnd) = b.WindowBounds;
+            var (wStart, _) = b.WindowBounds;
             var (wActions, wDeaths, wRespawns) = b.WindowCounts;
+            var (activeMin, activeMax) = b.ActiveBounds;
             double aps = b.WindowMs > 0 ? wActions * 1000.0 / b.WindowMs : 0;
             double jps = wStart > 0 ? pass * 1000.0 / wStart : 0;
             Console.WriteLine(
                 $"BENCH_SUMMARY warmupMs={b.WarmupMs} windowMs={b.WindowMs} " +
-                $"actionsInWindow={wActions} actionsPerSec={aps:0.00} " +
+                $"actionsInWindow={wActions} actionsPerSec={ArtifactFormat.Fixed(aps, 2)} " +
                 $"deathsInWindow={wDeaths} respawnsInWindow={wRespawns} " +
-                $"joinRatePerSec={jps:0.000} activeMin={b.ActiveMin} activeMax={b.ActiveMax} " +
+                $"joinRatePerSec={ArtifactFormat.Fixed(jps, 3)} activeMin={activeMin} activeMax={activeMax} " +
                 $"activeAtWindowStart={b.ActiveAtWindowStart} activeAtWindowEnd={b.ActiveAtWindowEnd}");
         }
         Console.WriteLine(report);
         if (!string.IsNullOrEmpty(statsJsonPath) || !string.IsNullOrEmpty(runManifestPath))
         {
-            var payload = BuildStatsPayload(count, pass, cohort);
-            payload["world_killed"] = worldKilled;
-            payload["timeout_alive"] = timedOut;
-            payload["disconnect"] = disc;
+            var payload = BuildStatsPayload(count, pass, cohort, results.Select(r => r.s.JoinMs));
+            foreach (var (key, causeCount) in deathBuckets)
+                payload[key] = causeCount;
             if (bench is { } b2)
             {
                 var (wStart, wEnd) = b2.WindowBounds;
                 var (wActions, wDeaths, wRespawns) = b2.WindowCounts;
+                var (activeMin, activeMax) = b2.ActiveBounds;
                 payload["bench"] = new Dictionary<string, object?>
                 {
                     ["warmupMs"] = b2.WarmupMs,
@@ -738,40 +855,182 @@ public static partial class Program
                     ["deathsInWindow"] = wDeaths,
                     ["respawnsInWindow"] = wRespawns,
                     ["joinRatePerSec"] = Math.Round(wStart > 0 ? pass * 1000.0 / wStart : 0, 3),
-                    ["activeMin"] = b2.ActiveMin,
-                    ["activeMax"] = b2.ActiveMax,
+                    ["activeMin"] = activeMin,
+                    ["activeMax"] = activeMax,
                     ["activeAtWindowStart"] = b2.ActiveAtWindowStart,
                     ["activeAtWindowEnd"] = b2.ActiveAtWindowEnd,
                     ["activeCurve"] = b2.ActiveCurve().Select(s => new[] { s.Ms, s.Active }).ToList(),
+                    // 1 while the curve is under its cap; above it the retained
+                    // samples are every Nth one (see BenchClock.MaxCurveSamples).
+                    ["activeCurveStride"] = b2.ActiveCurveStride,
                 };
             }
             if (!string.IsNullOrEmpty(statsJsonPath))
             {
-                WriteArtifact("stats", statsJsonPath, () =>
+                RunReport.WriteArtifact("stats", statsJsonPath, () =>
                     File.WriteAllText(statsJsonPath,
                         System.Text.Json.JsonSerializer.Serialize(payload, ArtifactJsonOpts) + "\n"));
             }
             if (!string.IsNullOrEmpty(runManifestPath))
-                WriteJoinManifest(payload, results.ToList());
+                WriteJoinManifest(runManifestPath, scenarioId, payload, results.ToList());
         }
         if (!string.IsNullOrEmpty(logPath))
         {
-            WriteArtifact("log", logPath, () => File.WriteAllText(logPath, report + "\n"));
-            var csvPath = Path.ChangeExtension(logPath, null) + "_deaths.csv";
+            // Same writer as every other log artifact, so the bytes cannot drift
+            // with the host's newline convention. `report` is LF-joined and has
+            // no trailing terminator, so splitting it reproduces exactly the
+            // report plus its final newline.
+            RunReport.WriteArtifact("log", logPath, () => RunReport.WriteLines(logPath, report.Split('\n')));
+            var csvPath = Path.ChangeExtension(logPath, "_deaths.csv");
             var csv = new System.Text.StringBuilder();
-            csv.AppendLine(
+            csv.Append(
                 "id,rc,mode,stage,entityId,walks,jumps,crouches,aims,turns,strafes,looks,chats," +
-                "breaks,attacks,drowns,suicides,killed,died,deathCause,deathCount,respawnCount,rejoinCount");
+                "breaks,dynamite,attacks,drowns,suicides,killed,died,deathCause,deathCount,respawnCount,rejoinCount\n");
             foreach (var r in results.OrderBy(x => x.id))
             {
-                csv.AppendLine(
+                csv.Append(
                     $"{r.id},{r.rc},{r.s.BotModeName},{r.s.Stage},{r.s.EntityId},{r.s.WalkActions},{r.s.JumpActions}," +
                     $"{r.s.CrouchActions},{r.s.AimActions},{r.s.TurnActions},{r.s.StrafeActions},{r.s.LookActions},{r.s.ChatActions}," +
-                    $"{r.s.BreakBlockActions},{r.s.AttackActions},{r.s.DrownActions},{r.s.SuicideActions},{r.s.KilledActions},{r.s.Died}," +
-                    $"{r.s.DeathCause},{r.s.DeathCount},{r.s.RespawnCount},{r.s.RejoinCount}");
+                    $"{r.s.BreakBlockActions},{r.s.DynamiteActions},{r.s.AttackActions},{r.s.DrownActions},{r.s.SuicideActions}," +
+                    $"{r.s.KilledActions},{r.s.Died}," +
+                    $"{DeathCauseNames.Of(r.s.DeathCause)},{r.s.DeathCount},{r.s.RespawnCount},{r.s.RejoinCount}\n");
             }
-            WriteArtifact("DEATH_CSV", csvPath, () => File.WriteAllText(csvPath, csv.ToString()));
+            RunReport.WriteArtifact("DEATH_CSV", csvPath, () => File.WriteAllText(csvPath, csv.ToString()));
         }
-        return JoinGatePass(pass, count, minPassRate) ? 0 : 1;
+        // Verdict, same shape as the single-bot lane: the pass line is the
+        // result a caller reads, the fail line is a diagnostic for stderr.
+        bool gatePass = JoinGatePass(pass, count, minPassRate);
+        (gatePass ? Console.Out : Console.Error).WriteLine(
+            gatePass
+                ? $"PASS: join total={count} passRate={ArtifactFormat.Percent(rate)}"
+                : $"FAIL: passRate={ArtifactFormat.Percent(rate)} < minPassRate={ArtifactFormat.Percent(minPassRate)}");
+        return gatePass ? 0 : 1;
     }
+
+    /// <summary>One run manifest client row (shared by the single- and
+    /// multi-bot writers so the schema cannot drift).</summary>
+    static Dictionary<string, object?> ManifestClientRow(int id, int rc, JoinStateMachine s) => new()
+    {
+        ["id"] = id,
+        ["rc"] = rc,
+        ["mode"] = s.BotModeName,
+        ["entityId"] = s.EntityId,
+        ["walks"] = s.WalkActions,
+        ["deaths"] = s.DeathCount,
+        ["respawns"] = s.RespawnCount,
+        ["died"] = s.Died,
+        // The report's cause vocabulary is the DeathCauseNames table; the raw
+        // enum would serialize as a PascalCase identifier every other artifact
+        // spells in snake_case.
+        ["deathCause"] = DeathCauseNames.Of(s.DeathCause),
+    };
+
+    /// <summary>Join run manifest (schema 7dtd.loadgen.run.v1): cohort payload
+    /// plus one row per bot. Shared by the single- and multi-bot paths so a
+    /// --run-manifest request is honored at any cohort size.</summary>
+    internal static void WriteJoinManifest(
+        string path, string scenarioId,
+        Dictionary<string, object?> payload, IEnumerable<(int id, int rc, JoinStateMachine s)> rows)
+    {
+        var run = new Dictionary<string, object?>
+        {
+            ["schema"] = "7dtd.loadgen.run.v1",
+            ["kind"] = "join",
+            ["scenarioId"] = string.IsNullOrEmpty(scenarioId) ? null : scenarioId,
+            ["cohort"] = payload,
+            ["clients"] = rows.OrderBy(r => r.id).Select(r => ManifestClientRow(r.id, r.rc, r.s)).ToList(),
+            ["product"] = new Dictionary<string, object?>
+            {
+                ["name"] = "RealEarth",
+                ["priorityFocus"] = "P0-P1",
+                ["notes"] = "Tall Y + inject soak when dedicated expanded",
+            },
+        };
+        RunReport.WriteArtifact("run_manifest", path, () =>
+            File.WriteAllText(path,
+                System.Text.Json.JsonSerializer.Serialize(run, ArtifactJsonOpts) + "\n"));
+    }
+
+    /// <summary>Workload identity recorded in stats-json and the run manifest
+    /// (README: "the run manifest records seed, dynamite cap, and spawn
+    /// configuration for workload comparability").</summary>
+    internal static Dictionary<string, object?> WorkloadBlock(
+        int seed, int actions, int paceMs, int count, int concurrency, int clientIdBase,
+        int rampMs, int maxDynamitePerLife, bool respawn, int maxLives,
+        bool spawnZombies, bool killFallback, string spawnEntity, int spawnPerPlayer,
+        int spawnEveryMs, int hordeEveryMs, int hordeWaves) => new()
+        {
+            ["seed"] = seed,
+            ["actions"] = actions,
+            ["paceMs"] = paceMs,
+            ["count"] = count,
+            ["concurrency"] = concurrency,
+            ["clientIdBase"] = clientIdBase,
+            ["rampMs"] = rampMs,
+            ["maxDynamitePerLife"] = maxDynamitePerLife,
+            ["respawn"] = respawn,
+            ["maxLives"] = maxLives,
+            ["spawnZombies"] = spawnZombies,
+            ["killFallback"] = killFallback,
+            ["spawnEntity"] = spawnEntity,
+            ["spawnPerPlayer"] = spawnPerPlayer,
+            ["spawnEveryMs"] = spawnEveryMs,
+            ["hordeEveryMs"] = hordeEveryMs,
+            ["hordeWaves"] = hordeWaves,
+        };
+
+    /// <summary>Cancellable sleep that reports whether to keep looping.
+    /// The catch is catch-all on purpose: .Wait() wraps delay cancellation in
+    /// AggregateException, and letting that propagate would fault the pressure
+    /// task on every clean teardown and make AwaitTeardown log a spurious ERROR
+    /// into the run log. The token, not the exception, decides the answer.</summary>
+    static bool NappableDelay(int ms, CancellationToken ct)
+    {
+        try { Task.Delay(ms, ct).Wait(); }
+        catch { /* cancellation (or a rare race); the token decides */ }
+        return !ct.IsCancellationRequested;
+    }
+
+    /// <summary>Periodic telnet pressure loop shared by the zombie trickle and
+    /// wandering hordes: one fresh telnet session per wave (long sessions drop
+    /// half-open sockets), fixed backoff on faults, ends with cancellation.
+    /// The loop owns the per-wave log so it can report an unreachable console
+    /// once per outage instead of once per wave, and so the run's transcript
+    /// ends with what the pressure source actually did.</summary>
+    internal static Task RunTelnetPressureLoop(
+        string label, CancellationToken ct,
+        int startDelayMs, int intervalMs, int errorBackoffMs,
+        Func<Action<string>, TelnetAdmin> createAdmin, Action<TelnetAdmin> wave)
+        => Task.Run(() =>
+        {
+            var report = new PressureWaveLog(label, Console.WriteLine);
+            if (NappableDelay(startDelayMs, ct))
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    report.WaveStarted();
+                    try
+                    {
+                        using var admin = createAdmin(report.Admin);
+                        if (admin.Connect())
+                        {
+                            wave(admin);
+                            report.WaveApplied();
+                        }
+                        else
+                            report.Unreachable();
+                        if (!NappableDelay(intervalMs, ct)) break;
+                    }
+                    catch (OperationCanceledException) { break; }
+                    // A fault observed while shutting down is teardown, not a telnet
+                    // error: gate on the token so a stop never waits out the backoff.
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        report.Fault(ex);
+                        if (!NappableDelay(errorBackoffMs, ct)) break;
+                    }
+                }
+            }
+            Console.WriteLine(report.Summary);
+        });
 }

@@ -10,11 +10,15 @@ dump lands in the server log as GameStat.X = value lines).
   server log  : normalized category counts (stock skips [ScriptOrder] frame
                 noise, which is internal frame-dump spam, not behavior) + key
                 boot lines + stock GameStat dump
-  telnet      : day/time, entity rows (id/type/dead) -> counts, player rows
+  telnet      : day/time, entity rows (id/type/dead) -> counts, player count,
+                gamestats, banner keys, the console's own total, and the
+                game-clock rate between two gettime markers
   join outcome: loadgen PASS/FAIL counts + first/last pass
-  save files  : inventory summary - stock writes Region/*.7rg + main.ttw +
-                decoration.7dt under userdata/Saves; zdtd writes players.zsv,
-                entities.zen, claims.zlc, clock.zcl + chunk store under world/
+  save files  : inventory summary - stock walks userdata/Saves and takes every
+                .7rg/.7rr/.ttw/.7dt/.nim/.bak file; zdtd lists every file in
+                world/ except dedicated.pid and server.log, and reports
+                world/Region's entry count as regionFileCount beside the map
+                (never inside it: it is a count, not a byte size)
 
 Usage: python3 tools/sut_capture.py <run_dir> <stock|zdtd>
 """
@@ -24,6 +28,20 @@ import os
 import re
 import sys
 from datetime import datetime
+
+from json_shape import as_cell, as_dict, as_list, as_number
+
+# A 7 Days to Die game day is 24 game hours, and `gettime` prints "Day N, HH:MM"
+# with the hour wrapping back to 0 at game midnight.
+GAME_MINUTES_PER_DAY = 1440
+
+# The two servers this tool knows how to parse. Each side has its own log
+# grammar and save layout, so the name selects the rules for every axis.
+SUTS = ("stock", "zdtd")
+
+# Placeholder for a value the console announced that no comparison axis reads
+# and that identifies a person or a host rather than a behavior.
+REDACTED = "redacted"
 
 
 def _file_size(path: str) -> int | None:
@@ -38,13 +56,15 @@ def _file_size(path: str) -> int | None:
     except OSError:
         return None
 
-ENTITY_ROW = re.compile(r"^\s*(\d+)\. id=(\d+), (.+?), pos=.*\blifetime=\S+, remote=\S+, dead=(True|False)")
+ENTITY_ROW = re.compile(
+    r"^\s*(\d+)\. id=(\d+), (.+?), pos=.*\blifetime=\S+, remote=\S+, dead=(True|False)"
+)
 # Stock listents names come as "[type=EntityPlayer, name=EntityPlayer, id=171]";
 # zdtd's mirror prints a bare class name ("zombie"). Pull the type out of the
 # bracket form so the per-side type breakdown is meaningful.
 BRACKET_TYPE = re.compile(r"^\[type=([^,\]]+)")
 PLAYER_ROW = re.compile(r"^\s*(\d+)\. id=(\d+), (.+?), pos=.*\bdeaths=\d+")
-TOTAL_ROW = re.compile(r"^Total of (\d+) in the game")
+TOTAL_ROW = re.compile(r"^Total of (\d+) in the game", re.MULTILINE)
 GAMESTAT_LOG = re.compile(r"GameStat\.(\w+) = (\S+)")
 BOOT_KEYS = ("createWorld", "GameState =", "Loading world", "GameStat.", "GamePref.",
              "StartGame done")
@@ -52,10 +72,17 @@ BOOT_KEYS = ("createWorld", "GameState =", "Loading world", "GameStat.", "GamePr
 # negotiation, and stock logs an ERR + EXC twin per close. Deterministic per
 # run, so they are counted separately as harness noise, not compared ERR/EXC
 # evidence.
-TELNET_CLOSE_RE = re.compile(r"IOException in TelnetClient|Unable to write data to the transport connection")
+TELNET_CLOSE_RE = re.compile(
+    r"IOException in TelnetClient|Unable to write data to the transport connection"
+)
 # Stock server-log line: "<ts> <ts> SEV rest". Compiled once; this matcher runs
 # on every line of a soak log, which can reach hundreds of MB.
 STOCK_LOG_LINE = re.compile(r"^\S+ \S+ (INF|WRN|ERR|EXC|DBG) (.*)$")
+# Boot lines carry the server's absolute paths, so a kept surface (and the
+# report rendered from it) holds the operator's home directory and, through
+# it, the OS account name. The username component is replaced; the rest of the
+# path stays, so the line still shows which data root the run used.
+HOME_DIR = re.compile(r"(/home/|/Users/|/root/)[^/\s\"']+")
 
 
 def _collect_gamestats(text: str, gamestats: dict) -> None:
@@ -115,7 +142,8 @@ def log_categories(path, sut):
                             boot_lines[key] = line[:140]
                 elif "error:" in line.lower() or "[ERROR]" in line:
                     severity["ERR"] = severity.get("ERR", 0) + 1
-    out = {"severity": severity, "boot": boot_lines}
+    out = {"severity": severity,
+           "boot": {k: HOME_DIR.sub(r"\1<user>", v) for k, v in boot_lines.items()}}
     if sut == "stock":
         out["exec"] = exec_cmds
         if telnet_close_errors:
@@ -126,9 +154,18 @@ def log_categories(path, sut):
 
 
 def telnet_snapshot(run_dir):
-    """Parse the telnet.txt transcript into day/entities/players counts."""
+    """Parse the telnet.txt transcript into day/entities/players counts.
+
+    Player rows are counted and discarded here rather than at the caller:
+    per-player identity has no place in a committed comparison, and the
+    snapshot is the single point every consumer goes through.
+    """
     p = os.path.join(run_dir, "telnet.txt")
     if not os.path.exists(p):
+        # Every entity/day/clock axis comes from this transcript, so its absence
+        # is a named gap in the comparison, not an empty result.
+        print(f"WARNING: no telnet transcript at {p}; the telnet axis is missing",
+              file=sys.stderr)
         return None
     with open(p, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
@@ -136,11 +173,20 @@ def telnet_snapshot(run_dir):
     banner = {}
     for key in ("Server IP", "Server port", "Max players", "Game mode", "World",
                 "Game name", "Difficulty", "Server version"):
-        m = re.search(re.escape(key) + r":?\s+(\S.*)$", text, re.MULTILINE)
+        # The gap after the key must stay on the line: \s spans newlines, so a
+        # "Server IP:" with no value would pull the next console line (an
+        # entity or player row) into a kept report cell.
+        m = re.search(re.escape(key) + r":?[ \t]+(\S[^\r\n]*)", text)
         if m:
             banner[key] = m.group(1).strip()
+    # The greeting's address is the machine that ran the session, and no axis
+    # reads it. Transcripts written before sut_telnet masked the greeting (and
+    # transcripts from a server this tool did not write) still carry it, so the
+    # capture masks it too: the kept surface never holds a host address.
+    if "Server IP" in banner:
+        banner["Server IP"] = REDACTED
     entities = []
-    players = []
+    player_count = 0
     for line in text.splitlines():
         if "lifetime=" in line and "dead=" in line:
             m = ENTITY_ROW.match(line)
@@ -153,7 +199,7 @@ def telnet_snapshot(run_dir):
         elif "deaths=" in line and "pos=" in line:
             m = PLAYER_ROW.match(line)
             if m:
-                players.append({"id": int(m.group(2)), "name": m.group(3)})
+                player_count += 1
     totals = [int(n) for n in TOTAL_ROW.findall(text)]
     total = totals[-1] if totals else None
     types = {}
@@ -184,7 +230,7 @@ def telnet_snapshot(run_dir):
 
         def gm(r):
             d, h, mnt = (int(x) for x in r[2])
-            return d * 1440 + h * 60 + mnt
+            return d * GAME_MINUTES_PER_DAY + h * 60 + mnt
 
         dt_s = None
         if first[1] is not None and last[1] is not None:
@@ -193,11 +239,34 @@ def telnet_snapshot(run_dir):
             try:
                 t0 = datetime.fromisoformat(first[0])
                 t1 = datetime.fromisoformat(last[0])
-                dt_s = (t1 - t0).total_seconds()
-            except ValueError:
+                # A stamp with no offset names a wall time, not an instant, so
+                # the span of two of them is a span in the writer's zone rather
+                # than in real time. Mixed awareness is the same defect louder
+                # (TypeError from the subtraction); requiring both to carry an
+                # offset covers both and matches the guards on tools/sut_telnet.py
+                # markers, which always write "...Z".
+                if t0.tzinfo is None or t1.tzinfo is None:
+                    dt_s = None
+                else:
+                    dt_s = (t1 - t0).total_seconds()
+            except (ValueError, TypeError):
+                # An unparseable stamp costs this one axis, not the whole
+                # capture: a raised exception here aborts telnet_snapshot and
+                # takes the entity, player and gamestats axes down with the
+                # rate. Same guard and the same reason as
+                # tools/bench_report.py iso_delta.
                 dt_s = None
         if dt_s is not None and dt_s > 0:
-            rate = round((gm(last) - gm(first)) / dt_s, 4)
+            # gm() counts absolute game minutes, so a session that straddles
+            # game midnight ("Day 60, 23:58" -> "Day 61, 00:03") already
+            # subtracts to the 5 minutes that elapsed. A negative delta is
+            # therefore a clock that went backwards (save reload, out-of-order
+            # markers), not a rollover: report no rate rather than wrapping it
+            # modulo a game day, which turned a -1 into +1439 game-minutes and
+            # a 1-minute walk backwards into a 24x rate reading.
+            game_min = gm(last) - gm(first)
+            if game_min >= 0:
+                rate = round(game_min / dt_s, 4)
     return {
         "day": list(day.groups()) if day else None,
         "banner": banner,
@@ -205,7 +274,7 @@ def telnet_snapshot(run_dir):
                      "alive": sum(1 for e in entities if not e["dead"]),
                      "dead": sum(1 for e in entities if e["dead"]),
                      "types": types},
-        "players": {"count": len(players), "rows": players},
+        "players": {"count": player_count},
         "gamestats": gamestats,
         "clockRateGameMinPerRealSec": rate,
         "reportedTotal": total,
@@ -232,8 +301,16 @@ def join_outcome(path):
 
 def save_inventory(run_dir, sut):
     """Presence/size summary. Formats differ by design (stock .7rg/.ttw vs
-    zdtd .zch/.zsv), so this is a presence/growth comparison, not a byte diff."""
+    zdtd .zch/.zsv), so this is a presence/growth comparison, not a byte diff.
+
+    Every value in the returned file map is a size in bytes. The zdtd Region
+    chunk count is a different quantity and is reported beside the map, never
+    inside it: mixing it in made totalBytes sum a file count into a byte total
+    (3000 chunk files inflated a save by 3000 'bytes') and listed a
+    non-existent 'Region/file_count' file in the inventory.
+    """
     files = {}
+    region_file_count = None
     if sut == "stock":
         root = os.path.join(run_dir, "userdata", "Saves")
         for base, _dirs, names in os.walk(root):
@@ -245,9 +322,7 @@ def save_inventory(run_dir, sut):
                         files[os.path.relpath(p, root)] = size
     else:
         world = os.path.join(run_dir, "world")
-        if not os.path.isdir(world):
-            files = {}
-        else:
+        if os.path.isdir(world):
             # Skip harness artifacts and the server's own log copy.
             for f in sorted(os.listdir(world)):
                 if f in ("dedicated.pid", "server.log"):
@@ -260,12 +335,13 @@ def save_inventory(run_dir, sut):
                     files[f] = size
             region = os.path.join(world, "Region")
             if os.path.isdir(region):
-                names = sorted(os.listdir(region))
-                files["Region/file_count"] = len(names)
+                region_file_count = len(os.listdir(region))
     keys = sorted(files)
-    total = sum(files[k] for k in keys)
-    return {"count": len(keys), "totalBytes": total,
-            "files": {k: files[k] for k in keys[:80]}}
+    out = {"count": len(keys), "totalBytes": sum(files[k] for k in keys),
+           "files": {k: files[k] for k in keys[:80]}}
+    if region_file_count is not None:
+        out["regionFileCount"] = region_file_count
+    return out
 
 
 def zdtd_apm_summary(path):
@@ -317,26 +393,38 @@ def stock_apm_summary(run_dir):
     try:
         with open(p, encoding="utf-8") as fh:
             s = json.load(fh)
-    except (ValueError, OSError):
+    except (ValueError, OSError) as e:
+        print(f"WARNING: stock apm summary unreadable {p}: "
+              f"{e.__class__.__name__}: {e}; cost axis omitted", file=sys.stderr)
         return None
     out = {"session": sessions[-1]}
-    meta = s.get("metadata") or {}
-    lag = meta.get("lag_diagnosis") or {}
+    # The session summary is written by 7dtd-server-apm and a run killed
+    # mid-write leaves it half-formed, so every level is coerced rather than
+    # assumed: a well-formed JSON object of the wrong shape is a shape this
+    # reader has to survive, not an error to propagate into the comparison.
+    meta = as_dict(as_dict(s).get("metadata"))
+    lag = as_dict(meta.get("lag_diagnosis"))
     if lag.get("verdict"):
-        out["lagVerdict"] = lag["verdict"]
-    gc = meta.get("gc") or {}
-    if gc.get("grossAllocMBPerSecond") is not None:
-        out["gcAllocMBPerSec"] = gc["grossAllocMBPerSecond"]
-    if gc.get("fullCollections") is not None:
-        out["gcFullCollections"] = gc["fullCollections"]
+        out["lagVerdict"] = as_cell(lag["verdict"])
+    gc = as_dict(meta.get("gc"))
+    if as_number(gc.get("grossAllocMBPerSecond")) is not None:
+        out["gcAllocMBPerSec"] = as_number(gc["grossAllocMBPerSecond"])
+    if as_number(gc.get("fullCollections")) is not None:
+        out["gcFullCollections"] = as_number(gc["fullCollections"])
     layers = {}
     signals = {}
-    for l in s.get("layers") or []:
-        if l.get("score") is not None:
-            layers[l["layer"]] = l["score"]
-        sig = {k: v for k, v in (l.get("signals") or {}).items() if v is not None}
+    for layer in as_list(as_dict(s).get("layers")):
+        layer = as_dict(layer)
+        # The name becomes a key in the surface JSON, so a non-string one is
+        # not a name.
+        name = layer.get("layer")
+        if not isinstance(name, str) or not name:
+            continue
+        if layer.get("score") is not None:
+            layers[name] = layer["score"]
+        sig = {k: v for k, v in as_dict(layer.get("signals")).items() if v is not None}
         if sig:
-            signals[l["layer"]] = sig
+            signals[name] = sig
     if layers:
         out["layers"] = layers
     if signals:
@@ -352,21 +440,57 @@ def run_meta(run_dir):
     try:
         with open(p, encoding="utf-8") as fh:
             return json.load(fh)
-    except (ValueError, OSError):
+    except (ValueError, OSError) as e:
+        # Provenance is what makes a comparison auditable. A silent None here
+        # renders a REPORT.md with no "what was under test" line, which reads as
+        # a run without metadata rather than a run whose metadata was lost.
+        print(f"WARNING: run metadata unreadable {p}: "
+              f"{e.__class__.__name__}: {e}; provenance omitted", file=sys.stderr)
         return None
 
 
 def main():
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(__doc__)
+        return 0
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
     run_dir, sut = sys.argv[1], sys.argv[2]
+    # The two sides are parsed by different rules (stock: timestamped severity
+    # lines, .7rg inventories; zdtd: "zdtd:"/"  " prefixed lines, world/).
+    # An unrecognized name took the zdtd branch of every axis, so a typo
+    # produced a full, plausible surface with empty counts: a silent wrong
+    # comparison is worse than a refused one.
+    if sut not in SUTS:
+        print(f"ERROR: unknown sut {sut!r}; expected one of {', '.join(SUTS)}",
+              file=sys.stderr)
+        return 2
+    # A missing run dir means the premise of the capture is broken, not that
+    # this run has no data: every axis would come back {"missing": true} and
+    # the surface would read as a captured-but-empty run.
+    if not os.path.isdir(run_dir):
+        print(f"ERROR: run dir {run_dir} does not exist", file=sys.stderr)
+        return 2
+    try:
+        return capture(run_dir, sut)
+    except OSError as e:
+        # An unreadable run dir (a permission or vanished-path fault) would
+        # otherwise end as a traceback with no surface written and no exit code
+        # the harness can read.
+        print(f"ERROR: reading run dir {run_dir} for sut {sut}: "
+              f"{e.__class__.__name__}: {e}", file=sys.stderr)
+        return 2
+
+
+def capture(run_dir, sut):
+    telnet = telnet_snapshot(run_dir)
     surface = {
         "sut": sut,
         "meta": run_meta(run_dir),
         "log": log_categories(os.path.join(run_dir, "server.log"), sut),
         "join": join_outcome(os.path.join(run_dir, "loadgen.log")),
-        "telnet": telnet_snapshot(run_dir),
+        "telnet": telnet,
         "saves": save_inventory(run_dir, sut),
         "apm": zdtd_apm_summary(os.path.join(run_dir, "server.log")) if sut == "zdtd" else None,
         "apmStock": stock_apm_summary(run_dir) if sut == "stock" else None,

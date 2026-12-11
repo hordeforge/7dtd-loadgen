@@ -10,16 +10,19 @@ namespace SevenDTD.LoadGen;
 /// <summary>
 /// Full 7DTD join path: LiteNetLib connect → challenge echo → PackageIds → PlayerLogin
 /// → spawn → random walk/jump/drown/suicide/killed actions.
-/// Binds unique 127.x.x.x when LocalBindIp set (bypasses dedicated 500ms/IP rate limit).
+/// Binds unique 127.x.x.x when LocalBindIp set (bypasses dedicated 500ms/IP rate limit),
+/// falling back to a shared 127.0.0.1 on hosts that do not route 127.0.0.0/8.
 /// </summary>
 public sealed class GameJoinClient
 {
     /// <summary>Live LiteNetLib managers, for graceful disconnect on process exit
-    /// (hard kills otherwise leave server-side player ghosts that deny later joins).</summary>
+    /// (hard kills otherwise leave server-side player ghosts that deny later joins).
+    /// The value is the owning client's id, so a teardown fault from the sweep
+    /// names the bot whose manager died instead of an unattributed line.</summary>
     // Dictionary (not a bag) so a finished client removes its own manager: a bag
     // grows unbounded across rejoins, leaking sockets + memory and letting
     // DisconnectAllActive double-stop already-stopped managers.
-    public static readonly System.Collections.Concurrent.ConcurrentDictionary<LiteNetLib.NetManager, byte> ActiveNets = new();
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<LiteNetLib.NetManager, int> ActiveNets = new();
 
     /// <summary>0 = no shutdown pass yet; 1 = a pass is running or done.</summary>
     static int _shutdownPassStarted;
@@ -81,23 +84,25 @@ public sealed class GameJoinClient
             // This is the last teardown pass on the way out of the process, so
             // one dead manager must not stop the sweep reaching the rest; there
             // is no later stage that could observe the fault anyway.
-            foreach (var n in ActiveNets.Keys)
+            foreach (var (n, clientId) in ActiveNets)
             {
                 try { n.DisconnectAll(); }
-                catch (Exception ex) { Console.Error.WriteLine($"shutdown disconnect: {ex.Message}"); }
+                catch (Exception ex) { Console.Error.WriteLine(RunReport.FaultLine($"shutdown disconnect join#{clientId}", ex)); }
             }
             System.Threading.Thread.Sleep(200);
-            foreach (var n in ActiveNets.Keys)
+            foreach (var (n, clientId) in ActiveNets)
             {
                 try { n.Stop(); }
-                catch (Exception ex) { Console.Error.WriteLine($"shutdown stop: {ex.Message}"); }
+                catch (Exception ex) { Console.Error.WriteLine(RunReport.FaultLine($"shutdown stop join#{clientId}", ex)); }
             }
         }
     }
 
     /// <summary>Stop a manager and drop it from the live set (idempotent). Every
-    /// Run() exit path must call this so no UDP socket or manager leaks.</summary>
-    static void StopNet(LiteNetLib.NetManager net)
+    /// Run() exit path must call this so no UDP socket or manager leaks. The
+    /// client id rides the fault line: a release that throws is otherwise one
+    /// of the few run events with no bot attached to it.</summary>
+    static void StopNet(LiteNetLib.NetManager net, int clientId)
     {
         ActiveNets.TryRemove(net, out _);
         // Releasing a socket must never mask the run's own result: this runs on
@@ -105,7 +110,7 @@ public sealed class GameJoinClient
         lock (SweepGate)
         {
             try { net.Stop(); }
-            catch (Exception ex) { Console.Error.WriteLine($"net stop: {ex.Message}"); }
+            catch (Exception ex) { Console.Error.WriteLine(RunReport.FaultLine($"net stop join#{clientId}", ex)); }
         }
     }
 
@@ -113,6 +118,7 @@ public sealed class GameJoinClient
 
     BenchClock? _bench;
     bool _observerSinkFaultLogged;
+    long _connectTicks;
 
     public sealed class Options
     {
@@ -131,8 +137,6 @@ public sealed class GameJoinClient
         public int ActionSeed { get; set; } = 42;
         public int ClientId { get; set; } = 1;
         public bool SkipActions { get; set; }
-        /// <summary>Walk until world death (default true). Overridden by Mode.</summary>
-        public bool WanderUntilDeath { get; set; } = true;
         /// <summary>Bot behaviour mode (see <see cref="ActionLoop.BotMode"/>).</summary>
         public ActionLoop.BotMode Mode { get; set; } = ActionLoop.BotMode.Wander;
         /// <summary>Client self-kill method. Default None = wait for zombies/rad/water/server.</summary>
@@ -140,7 +144,9 @@ public sealed class GameJoinClient
         /// <summary>Optional pace override in ms (-1 = mode default).</summary>
         public int PaceMs { get; set; } = -1;
 
-        /// <summary>Dynamite cap per life (Demolition mode raises this).</summary>
+        /// <summary>Dynamite cap per life. The Demolition auto-raise is the
+        /// CLI's (the DynamiteCapFor local in Program.Join.cs), so an explicit
+        /// --max-dynamite wins regardless of flag order.</summary>
         public int MaxDynamitePerLife { get; set; } = ActionLoop.DefaultMaxDynamitePerLife;
         /// <summary>Total bots in this run (chat throttle).</summary>
         public int CohortSize { get; set; } = 1;
@@ -165,11 +171,16 @@ public sealed class GameJoinClient
         public BenchClock? Bench { get; set; }
     }
 
+    /// <summary>Join, act, and exit with the automation contract: 0 when the bot
+    /// reached <c>Joined</c> and ran its workload, 1 otherwise. Runs on its own
+    /// poll thread, mutates the shared <see cref="State"/>, and registers in the
+    /// process-global <c>ActiveNets</c> for its lifetime (see the class comment
+    /// on that list's threading contract). Releases the socket on every path.</summary>
     public int Run(Options opt)
     {
         void Log(string msg)
         {
-            string line = $"[{DateTime.UtcNow:O}] [join#{opt.ClientId}] {msg}";
+            string line = RunReport.Event("INFO", $"[join#{opt.ClientId}] {msg}");
             opt.Log?.Invoke(line);
             State.Note(line);
         }
@@ -177,6 +188,16 @@ public sealed class GameJoinClient
         _bench = opt.Bench;
 
         string bindIp = string.IsNullOrWhiteSpace(opt.LocalBindIp) ? "0.0.0.0" : opt.LocalBindIp!;
+        // Bind probe, before the preflight's Connect: whether an address is
+        // bindable is a property of the host's routing table, and 127.0.0.0/8
+        // is a Linux default, not a given (macOS routes 127.0.0.1/32). Failing
+        // the bot there left a cohort unable to start at all.
+        if (!CanBind(ProbeBind(bindIp))
+            && ShouldFallbackToLoopback(bindIp, CanBind(LoopbackFallbackBind)))
+        {
+            Log($"NOTE loopback bind map unavailable: {ProbeBind(bindIp)} is not bindable on this host; every bot shares {LoopbackFallbackBind} and the per-IP connect throttle re-engages");
+            bindIp = LoopbackFallbackBind;
+        }
         // Preflight only: prove the loopback bind and hostname resolve before
         // LiteNetLib starts, then release the socket. Holding it for the whole
         // Run() cost one idle fd per bot for the session (a 1000-bot soak held
@@ -184,7 +205,7 @@ public sealed class GameJoinClient
         // NetManager's own socket).
         try
         {
-            using (var udp = new UdpClient(new IPEndPoint(IPAddress.Parse(bindIp == "0.0.0.0" ? "127.0.0.1" : bindIp), 0)))
+            using (var udp = new UdpClient(new IPEndPoint(IPAddress.Parse(ProbeBind(bindIp)), 0)))
             {
                 udp.Connect(opt.Host, opt.Port);
             }
@@ -213,12 +234,17 @@ public sealed class GameJoinClient
         };
 
         NetPeer? peer = null;
-        ActiveNets[net] = 0;
+        ActiveNets[net] = opt.ClientId;
         var sendQueue = new Queue<byte[]>();
         var inbox = new Queue<byte[]>();
         object gate = new();
         const int MaxQueued = 2_000;
-        int verboseRecvLeft = 40; // throttle wire logs after join
+        // Send faults on the current life. Only the first is reported: the pace
+        // loop and the poll flush both call into peer.Send many times a second
+        // per bot, so an unthrottled breadcrumb would bury the transcript of a
+        // bot whose peer died in its first second.
+        int sendFaults = 0;
+        int verboseRecvLeft = 40;
 
         // Shared queue plumbing for the join-phase main loop and the post-join
         // PollInbox: one enqueue cap, one drain, one flush, so the two phases
@@ -246,8 +272,17 @@ public sealed class GameJoinClient
                     // not escape past the PASS/FAIL summary. The next
                     // PollEvents dispatches PeerDisconnectedEvent, which
                     // terminates the join through the normal terminal path.
+                    // Reported, throttled the same way as the action loop's
+                    // sends: the queue drains on every poll, so an unthrottled
+                    // line repeats until the disconnect lands.
                     try { peer.Send(pkt, DeliveryMethod.ReliableOrdered); }
-                    catch { break; }
+                    catch (Exception ex)
+                    {
+                        if (sendFaults++ == 0)
+                            Log($"FAIL flush_send: {ex.GetType().Name}: {ex.Message} "
+                                + "(further send faults on this life are counted only)");
+                        break;
+                    }
                     State.PackagesSent++;
                 }
             }
@@ -276,8 +311,8 @@ public sealed class GameJoinClient
                 State.Fail($"disconnected: {info.Reason}");
             else
             {
-                if (!State.Died && (State.DeathCause is "none" or null or ""))
-                    State.DeathCause = "server_disconnect";
+                if (!State.Died && State.DeathCause == DeathCause.None)
+                    State.DeathCause = DeathCause.ServerDisconnect;
                 State.Advance(JoinStage.Disconnected, info.Reason.ToString());
             }
         };
@@ -298,20 +333,34 @@ public sealed class GameJoinClient
         };
 
         // Bind per-client loopback IP so dedicated rate-limit (500ms/IP) and pending-login/IP do not serialize all 1000.
+        //
+        // Under SweepGate like StopNet and the courtesy BYE below: the manager
+        // is already in ActiveNets, so a shutdown sweep can reach it and drive
+        // DisconnectAll/Stop from the signal-handler thread while this thread
+        // is still inside Start, mutating the same non-thread-safe internals.
+        // The ShutdownRequested grace covers the poll loop, which cannot take
+        // the gate without serializing every bot; Start is one bind and does.
         bool started;
-        if (!string.IsNullOrWhiteSpace(opt.LocalBindIp) && opt.LocalBindIp != "0.0.0.0")
+        lock (SweepGate)
         {
-            var v4 = IPAddress.Parse(opt.LocalBindIp);
-            started = net.Start(v4, IPAddress.IPv6Any, 0);
-        }
-        else
-        {
-            started = net.Start();
+            if (!string.IsNullOrWhiteSpace(bindIp) && bindIp != "0.0.0.0")
+            {
+                var v4 = IPAddress.Parse(bindIp);
+                started = net.Start(v4, IPAddress.IPv6Any, 0);
+            }
+            else
+            {
+                started = net.Start();
+            }
         }
         if (!started)
         {
             State.Fail("litenet_start");
-            StopNet(net);
+            // The cohort console echo is throttled to a few bots, so a fail
+            // path without a line is invisible for every other bot: the run
+            // just reports a pass-rate drop with no cause.
+            Log($"FAIL litenet_start bind={bindIp}");
+            StopNet(net, opt.ClientId);
             return 1;
         }
         State.Advance(JoinStage.LiteNetStarted);
@@ -324,9 +373,13 @@ public sealed class GameJoinClient
         if (peer == null)
         {
             State.Fail("litenet_connect_null");
-            StopNet(net);
+            Log($"FAIL litenet_connect_null host={opt.Host}:{opt.Port} bind={bindIp}");
+            StopNet(net, opt.ClientId);
             return 1;
         }
+        // Join latency is measured from the connect request: everything after
+        // it (challenge, package ids, login, spawn) is the server's cost.
+        _connectTicks = System.Diagnostics.Stopwatch.GetTimestamp();
 
         var sw = Stopwatch.StartNew();
         bool loginSent = false;
@@ -412,13 +465,13 @@ public sealed class GameJoinClient
                     {
                         // EMPIRICAL 2026-08-22: stock V3.1.0 (b14) accepts the display
                         // form "V 3.1.0" and KICKS "V 3.10" (VersionMismatch=4); the
-                        // LongStringNoBuild theory (b5c3069) is wrong for stock. The
-                        // 3.2.0 pin follows the same display form (V3.2.0 -> "V 3.2.0",
-                        // changelog-3.2.0 §1). LIVE-VERIFIED 2026-08-29 against zdtd: the
-                        // server advertises PackageIds Minor=20, the client echoes the
-                        // display form, and the gate accepts it (a zdtd bug where the
-                        // server advertised Minor=10 was kicked with VersionMismatch=4,
-                        // proving the gate is the display form, not the raw Minor).
+                        // LongStringNoBuild theory (b5c3069) is wrong for stock.
+                        // LIVE-VERIFIED 2026-08-29 against zdtd: the server advertises
+                        // PackageIds Minor=20 and the client echoes the display form; a
+                        // server advertising Minor=10 was kicked with VersionMismatch=4,
+                        // proving the gate is the display form, not the raw Minor. The
+                        // V3.4.0 (b10) server advertises (1, 3, 40, 10), so the same rule
+                        // sends "V 3.4.0"; the 2026-11-05 stock join confirmed it.
                         string ver = PackageCodec.VersionLongString(State.ServerVersion);
                         var login = PackageCodec.BuildPlayerLogin(
                             loginId, opt.PlayerName + opt.ClientId, ver, ver);
@@ -449,8 +502,6 @@ public sealed class GameJoinClient
                 if (State.Stage == JoinStage.Joined && !actionsDone && !opt.SkipActions)
                 {
                     var mode = opt.Mode;
-                    if (!opt.WanderUntilDeath && mode == ActionLoop.BotMode.Wander)
-                        mode = ActionLoop.BotMode.Mixed;
                     State.BotModeName = mode.ToString();
 
                     var pollBatch = new List<byte[]>();
@@ -479,7 +530,13 @@ public sealed class GameJoinClient
                             peer.Send(pkt, DeliveryMethod.ReliableOrdered);
                             return true;
                         }
-                        catch { return false; }
+                        catch (Exception ex)
+                        {
+                            if (sendFaults++ == 0)
+                                Log($"FAIL send_packet: {ex.GetType().Name}: {ex.Message} "
+                                    + "(further send faults on this life are counted only)");
+                            return false;
+                        }
                     }
 
                     int life = 0;
@@ -493,8 +550,9 @@ public sealed class GameJoinClient
 
                         // Each life gets a fresh death flag (respawn path clears it).
                         State.Died = false;
-                        if (State.DeathCause is "timeout_alive")
-                            State.DeathCause = "none";
+                        sendFaults = 0;
+                        if (State.DeathCause == DeathCause.TimeoutAlive)
+                            State.DeathCause = DeathCause.None;
                         opt.OnLifeStarted?.Invoke(State.EntityId);
 
                         // Computed once per life: ShouldStop runs on every pace
@@ -525,8 +583,8 @@ public sealed class GameJoinClient
                                     if (WorldDeathBus.TryConsumeKill(botName, out _))
                                     {
                                         State.Died = true;
-                                        State.DeathCause = "world_killed";
-                                        Log($"DEATH cause=world_killed entity={State.EntityId} via=telnet_kill name={botName}");
+                                        State.DeathCause = DeathCause.WorldKilled;
+                                        Log($"DEATH cause=world_killed entity={State.EntityId} via=telnet_kill name={RunReport.ScrubLineUnsafe(botName)}");
                                         return true;
                                     }
                                     return false;
@@ -542,7 +600,7 @@ public sealed class GameJoinClient
                             State.DeathCount++;
                             opt.Bench?.OnDeath();
                             Log(
-                                $"DEATH #{State.DeathCount} entity={State.EntityId} cause={State.DeathCause} " +
+                                $"DEATH #{State.DeathCount} entity={State.EntityId} cause={DeathCauseNames.Of(State.DeathCause)} " +
                                 $"walks={State.WalkActions} jumps={State.JumpActions} " +
                                 $"pos=({State.PosX:0.#},{State.PosY:0.#},{State.PosZ:0.#}) " +
                                 $"mode={State.BotModeName} life={life}");
@@ -600,7 +658,7 @@ public sealed class GameJoinClient
                                 // dropout under load, not a successful session. Mark it so
                                 // the final gate does not score it as PASS.
                                 respawnTimedOut = true;
-                                State.DeathCause = "respawn_timeout";
+                                State.DeathCause = DeathCause.RespawnTimeout;
                                 Log(
                                     $"RESPAWN timeout awaiting spawn entity={State.EntityId} " +
                                     $"awaiting={State.AwaitingRespawn}");
@@ -613,10 +671,10 @@ public sealed class GameJoinClient
                         }
 
                         // No death this life: overall lifetime expired or action count done
-                        if (State.DeathCause is "timeout_alive" || opt.ActionCount > 0)
+                        if (State.DeathCause == DeathCause.TimeoutAlive || opt.ActionCount > 0)
                         {
                             Log(
-                                $"ALIVE_END entity={State.EntityId} cause={State.DeathCause} " +
+                                $"ALIVE_END entity={State.EntityId} cause={DeathCauseNames.Of(State.DeathCause)} " +
                                 $"walks={State.WalkActions} life={life}");
                         }
                         break;
@@ -626,7 +684,7 @@ public sealed class GameJoinClient
                     Log(
                         $"DISCONNECT entity={State.EntityId} deaths={State.DeathCount} " +
                         $"respawns={State.RespawnCount} walks={State.WalkActions} " +
-                        $"lastCause={State.DeathCause}");
+                        $"lastCause={DeathCauseNames.Of(State.DeathCause)}");
                     break;
                 }
 
@@ -643,17 +701,39 @@ public sealed class GameJoinClient
             // Skipped once a shutdown sweep started: the sweep owns every live
             // manager at that point, and two threads mutating one NetManager is
             // exactly the race this file forbids.
-            // A dead socket throws here; the finally below still releases the
-            // manager, and this courtesy BYE has no result to report.
+            // A dead socket throws here and the finally below still releases
+            // the manager, so the bot's own result is unaffected either way.
+            // The throw is not always the dead socket: PollEvents dispatches
+            // this bot's listener handlers, so a fault inside a handler
+            // (malformed GMSG, a package body that does not parse) surfaces
+            // here too. Swallowing that would let the run report a pass for a
+            // bot whose event handling died, so the fault is reported.
             if (!ShutdownRequested)
-                try { net.DisconnectAll(); net.PollEvents(); Thread.Sleep(120); }
-                catch (Exception) { }
+                try
+                {
+                    // Under SweepGate, like StopNet and the sweep itself. The
+                    // ShutdownRequested check above only orders this thread
+                    // against the sweep's 300 ms grace; it does not exclude it.
+                    // Between that read and this lock the sweep can start and
+                    // drive DisconnectAll/Stop on this same non-thread-safe
+                    // NetManager from the signal-handler thread, so both must
+                    // serialize. The sleep stays outside the gate: it is a BYE
+                    // drain, and holding the process-wide teardown lock for it
+                    // would delay every other bot's StopNet.
+                    lock (SweepGate)
+                    {
+                        net.DisconnectAll();
+                        net.PollEvents();
+                    }
+                    Thread.Sleep(120);
+                }
+                catch (Exception ex) { Console.Error.WriteLine(RunReport.FaultLine($"disconnect drain join#{opt.ClientId}", ex)); }
         }
         finally
         {
             // Guarantee the socket + manager are released on every path,
             // including an exception inside the poll/action loop.
-            StopNet(net);
+            StopNet(net, opt.ClientId);
         }
 
         // Success: reached joined and ran actions (or skip-actions). World death or
@@ -662,25 +742,74 @@ public sealed class GameJoinClient
             || State.Stage == JoinStage.Joined || State.Stage == JoinStage.Disconnected))
         {
             Log(
-                $"PASS joined entity={State.EntityId} walks={State.WalkActions} jumps={State.JumpActions} " +
+                $"PASS joined entity={State.EntityId} joinMs={State.JoinMs} " +
+                $"walks={State.WalkActions} jumps={State.JumpActions} " +
                 $"deaths={State.DeathCount} respawns={State.RespawnCount} " +
-                $"lastDied={State.Died} lastCause={State.DeathCause} stage={State.Stage}");
+                $"lastDied={State.Died} lastCause={DeathCauseNames.Of(State.DeathCause)} stage={State.Stage}");
             return 0;
         }
 
+        // elapsedMs separates "the handshake broke" from "the server never
+        // answered": a stall burns the whole budget and reports timeout.
         Log($"FAIL lastStage={State.Stage} reason={State.FailReason ?? "timeout"} " +
+            $"elapsedMs={sw.ElapsedMilliseconds} joinMs={State.JoinMs} " +
             $"recv={State.PackagesReceived} sent={State.PackagesSent} everJoined={State.EverJoined}");
         return 1;
     }
 
-    /// <summary>127.0.0.0/8 unique bind for client index (avoids dedicated per-IP connect throttle).</summary>
-    public static string LoopbackBindForIndex(int index)
+    /// <summary>Addresses the bind map cycles through: 127.0.0.0/8 less the
+    /// 127.0.0.0 network address. One period of the (client, attempt) map.</summary>
+    internal const int LoopbackBindCycle = 256 * 256 * 254;
+
+    /// <summary>Bind used when the host does not route the rest of 127.0.0.0/8.
+    /// Stock Linux configures lo as 127.0.0.1/8; hosts that configure a /32
+    /// loopback (macOS by default) cannot bind any other 127.x.x.x, so every
+    /// bot but the first would fail the preflight and no cohort would run.</summary>
+    internal const string LoopbackFallbackBind = "127.0.0.1";
+
+    /// <summary>True when a client asked for a specific bind address, that
+    /// address is not bindable on this host, and plain 127.0.0.1 is. A shared
+    /// fallback bind re-arms the per-IP connect throttle, the same documented
+    /// cost as running past the end of the /8 map, so it beats failing the bot.</summary>
+    internal static bool ShouldFallbackToLoopback(string requestedBind, bool loopbackBindable) =>
+        loopbackBindable
+        && requestedBind is not "" and not "0.0.0.0" and not LoopbackFallbackBind;
+
+    /// <summary>Capability probe, not an OS check: whether an address can be
+    /// bound is a property of the host's routing table.</summary>
+    static bool CanBind(string address)
+    {
+        try
+        {
+            using var udp = new UdpClient(new IPEndPoint(IPAddress.Parse(address), 0));
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Address the preflight socket binds: the wildcard means "any",
+    /// so probe loopback instead.</summary>
+    internal static string ProbeBind(string bindIp) =>
+        bindIp == "0.0.0.0" ? LoopbackFallbackBind : bindIp;
+
+    /// <summary>127.0.0.0/8 unique bind for client index (avoids dedicated per-IP connect throttle).
+    /// The index is a (client, attempt) product and folds in long: in int it wraps
+    /// negative at attempt 271183 (pinned by LoopbackBindForIndexTests), and a
+    /// wrapped index maps back onto addresses early attempts already hold,
+    /// re-arming the per-IP throttle these binds exist to bypass. Math.Abs threw
+    /// on int.MinValue for the same reason.</summary>
+    public static string LoopbackBindForIndex(long index)
     {
         // 127.a.b.c with a=0..255, skip 127.0.0.0
-        int n = Math.Abs(index) % (256 * 256 * 254) + 1;
-        int c = n % 256;
-        int b = (n / 256) % 256;
-        int a = (n / (256 * 256)) % 256;
+        long n = index % LoopbackBindCycle;
+        if (n < 0) n += LoopbackBindCycle;
+        n += 1;
+        int c = (int)(n % 256);
+        int b = (int)(n / 256 % 256);
+        int a = (int)(n / (256 * 256) % 256);
         if (a == 0 && b == 0 && c == 0) c = 1;
         return $"127.{a}.{b}.{c}";
     }
@@ -698,12 +827,13 @@ public sealed class GameJoinClient
     /// <summary>Bind address for one (clientId, attempt) pair, one-based on both
     /// axes so the first bot of a cohort takes 127.0.0.1. Injective while the
     /// cohort spans fewer than <see cref="RejoinIndexStride"/> consecutive
-    /// client ids. Single source of truth: call sites take the address from
-    /// here and must not re-derive the arithmetic (the old inline stride
-    /// drifted away from its test).</summary>
+    /// client ids, and the stride product is computed in long so a long-running
+    /// soak stays injective past the point where it would wrap. Single source of
+    /// truth: call sites take the address from here and must not re-derive the
+    /// arithmetic (the old inline stride drifted away from its test).</summary>
     public static string LoopbackBindFor(int clientId, int attempt) =>
         LoopbackBindForIndex(
-            Math.Max(0, clientId - 1) + Math.Max(0, attempt - 1) * RejoinIndexStride);
+            (long)Math.Max(0, clientId - 1) + (long)Math.Max(0, attempt - 1) * RejoinIndexStride);
 
     void HandlePackage(
         ushort id,
@@ -712,26 +842,33 @@ public sealed class GameJoinClient
         Action<string> log,
         Action<byte[]> enqueue)
     {
-        // PackageIds is always id 0 until remapped; see the content heuristic
-        // gated by the stage check below.
-        string? typeName = State.TryGetTypeName(id, out var mappedName) ? mappedName : null;
-        if (typeName != null && opt.StateObserver != null)
+        // Routing is an array index, not a string chain: this method runs for
+        // every received package of every bot for the whole session, and the
+        // kind table answers the only question the dispatch below asks. The
+        // type name is resolved only by the paths that report it (the observer
+        // and a log line), so a joined bot's steady entity/chunk traffic does
+        // not probe the reverse map at all.
+        PackageKind kind = State.KindOf(id);
+        if (opt.StateObserver != null && State.TryGetTypeName(id, out var observedType))
         {
-            try { opt.StateObserver.Observe(typeName, body); }
+            try { opt.StateObserver.Observe(observedType, body); }
             catch (Exception ex)
             {
-                log($"OBSERVER parse_error type={typeName} bodyLen={body.Length} error={SafeText(ex.Message)}");
+                log($"OBSERVER parse_error type={observedType} bodyLen={body.Length} error={RunReport.SafeText(ex.Message)}");
             }
             // A dead events sink is evidence loss, not a parse problem: report it
             // once with the real cause (the observer latches and stays quiet).
             if (opt.StateObserver.SinkFaulted && !_observerSinkFaultLogged)
             {
                 _observerSinkFaultLogged = true;
-                log($"OBSERVER sink_fault events disabled error={SafeText(opt.StateObserver.SinkError)}");
+                log($"OBSERVER sink_fault events disabled error={RunReport.SafeText(opt.StateObserver.SinkError)}");
             }
         }
         if (!State.EverJoined)
         {
+            // PackageIds is always id 0 until remapped; see the content
+            // heuristic gated by the stage check below.
+            string? typeName = State.TryGetTypeName(id, out var preJoinType) ? preJoinType : null;
             // After join, high-volume entity/chunk packages would flood logs for
             // hour-long runs. The noisy-type scan lives inside this pre-join
             // branch on purpose: once joined it is dead work, and the receive
@@ -747,10 +884,11 @@ public sealed class GameJoinClient
             else if (typeName != null && !noisy)
                 log($"RECV type={typeName} id={id} bodyLen={body.Length}");
         }
-        else if (typeName is "NetPackageSimpleChat" or "NetPackageChat" or "NetPackageGameMessage"
-                 or "NetPackagePlayerDenied" or "NetPackagePlayerSpawnedInWorld" or "NetPackagePlayerId")
+        else if (kind is PackageKind.SimpleChat or PackageKind.Chat or PackageKind.GameMessage
+                 or PackageKind.PlayerDenied or PackageKind.PlayerSpawnedInWorld
+                 or PackageKind.PlayerId)
         {
-            log($"RECV type={typeName} id={id} bodyLen={body.Length}");
+            log($"RECV type={State.TypeNameOrEmpty(id)} id={id} bodyLen={body.Length}");
         }
 
         // One-time handshake step: guard BOTH recognition paths by stage so a
@@ -759,7 +897,7 @@ public sealed class GameJoinClient
         // first: once mappings are in, this whole check costs one comparison
         // per package instead of a dictionary lookup on every received frame.
         if (State.Stage < JoinStage.PackageIdsReceived
-            && (typeName == "NetPackagePackageIds"
+            && (kind == PackageKind.PackageIds
                 || (id == 0 && body.Length > 16
                     && !State.PackageIds.ContainsKey("NetPackagePlayerLogin"))))
         {
@@ -782,7 +920,7 @@ public sealed class GameJoinClient
         }
 
         // Server waits for client to echo AuthConfirmation before AuthFinalizer proceeds.
-        if (typeName == "NetPackageAuthConfirmation")
+        if (kind == PackageKind.AuthConfirmation)
         {
             if (State.TryGetPackageId("NetPackageAuthConfirmation", out ushort confId))
             {
@@ -793,14 +931,17 @@ public sealed class GameJoinClient
             return;
         }
 
-        if (typeName == "NetPackageAuthState")
+        if (kind == PackageKind.AuthState)
         {
             try
             {
                 using var ms = new MemoryStream(body);
                 using var r = new BinaryReader(ms, System.Text.Encoding.UTF8);
-                string key = r.ReadString();
-                log($"STAGE AuthState: {SafeText(key)}");
+                // Length-prefixed server text: the prefix is untrusted, so it is
+                // bounded before anything is allocated. ReadString here would
+                // build a multi-gigabyte string from a five-byte body.
+                string key = PackageCodec.ReadBoundedString(r, "AuthState key");
+                log($"STAGE AuthState: {RunReport.SafeText(key)}");
             }
             catch (Exception ex)
             {
@@ -811,16 +952,16 @@ public sealed class GameJoinClient
             return;
         }
 
-        if (typeName == "NetPackagePlayerLoginAnswer")
+        if (kind == PackageKind.PlayerLoginAnswer)
         {
             try
             {
                 var (allowed, data) = PackageCodec.ParseLoginAnswerBody(body);
-                State.Advance(JoinStage.LoginAnswered, $"allowed={allowed} data={SafeText(data)}");
+                State.Advance(JoinStage.LoginAnswered, $"allowed={allowed} data={RunReport.SafeText(data)}");
                 log($"STAGE LoginAnswered: allowed={allowed} dataLen={data?.Length ?? 0}");
                 if (!allowed)
                 {
-                    State.Fail($"login_denied: {SafeText(data)}");
+                    State.Fail($"login_denied: {RunReport.SafeText(data)}");
                     return;
                 }
                 // Real client continues with RequestToEnterGame after PlayerAllowed
@@ -836,14 +977,19 @@ public sealed class GameJoinClient
             catch (Exception ex)
             {
                 State.Fail($"login_answer_parse: {ex.Message}");
+                // Fail() is a no-op once the bot has joined, and a respawning
+                // bot re-enters this path, so the log is the only place the
+                // cause survives: without it the run books the bot as a
+                // respawn timeout and the real fault is nowhere.
+                log($"FAIL login_answer_parse: {ex.GetType().Name}: {ex.Message}");
             }
             return;
         }
 
         // After world info / spawn points, request spawn once
-        if (typeName is "NetPackageWorldInfo" or "NetPackageWorldSpawnPoints" or "NetPackageGameStats")
+        if (kind is PackageKind.WorldInfo or PackageKind.WorldSpawnPoints or PackageKind.GameStats)
         {
-            log($"STAGE {typeName} received bodyLen={body.Length}");
+            log($"STAGE {State.TypeNameOrEmpty(id)} received bodyLen={body.Length}");
             if (!State.SpawnRequested
                 && State.TryGetPackageId("NetPackageRequestToSpawnPlayer", out ushort spawnReqId))
             {
@@ -859,7 +1005,7 @@ public sealed class GameJoinClient
             return;
         }
 
-        if (typeName == "NetPackagePlayerSpawnedInWorld")
+        if (kind == PackageKind.PlayerSpawnedInWorld)
         {
             try
             {
@@ -870,11 +1016,14 @@ public sealed class GameJoinClient
             catch (Exception ex)
             {
                 State.Fail($"spawn_parse: {ex.Message}");
+                // See login_answer_parse: Fail() is inert after Joined, so the
+                // log line is what keeps the cause attributable.
+                log($"FAIL spawn_parse: {ex.GetType().Name}: {ex.Message}");
             }
             return;
         }
 
-        if (typeName == "NetPackagePlayerId")
+        if (kind == PackageKind.PlayerId)
         {
             // After RequestToSpawnPlayer the server creates the entity and sends PlayerId
             // (not NetPackagePlayerSpawnedInWorld). Body starts with entityId:i32.
@@ -904,21 +1053,31 @@ public sealed class GameJoinClient
                     // now instead of looping until the (up to 1h) timeout.
                     State.Fail("player_id_invalid_entity");
                 else if (!State.IsJoined)
+                    // PlayerId can outrun the spawn request. Stash the id so the
+                    // respawn path and the summary can name it; the spawn package
+                    // still has to arrive to advance the stage.
                     State.EntityId = entityId;
-                // Already joined: ignore a duplicate PlayerId. Overwriting our
-                // established EntityId with a stray/second value would break all
-                // entity-keyed packet routing for the rest of the session.
+                // Otherwise the bot is already joined and this is a duplicate
+                // PlayerId: do nothing. Overwriting the established EntityId with
+                // a stray second value would break all entity-keyed packet routing
+                // for the rest of the session.
             }
             return;
         }
 
-        if (typeName == "NetPackagePlayerDenied")
+        if (kind == PackageKind.PlayerDenied)
         {
             try
             {
                 var (reason, custom) = PackageCodec.ParsePlayerDeniedBody(body);
-                State.Fail($"player_denied reason={reason} custom={custom}");
-                log($"STAGE Failed: player_denied reason={reason} custom={custom}");
+                // The denial reason is the operator's own ban text as the server
+                // relays it, up to the wire string cap, and it lands in the run
+                // log a line-oriented report lane reads. Scrub it for the same
+                // reason chat is scrubbed: a reason carrying a newline or a line
+                // separator forges a log line in the run's own evidence.
+                string customSafe = RunReport.ScrubLineUnsafe(custom);
+                State.Fail($"player_denied reason={reason} custom={customSafe}");
+                log($"STAGE Failed: player_denied reason={reason} custom={customSafe}");
             }
             catch (Exception ex)
             {
@@ -934,7 +1093,7 @@ public sealed class GameJoinClient
         // they float over real terrain, which breaks server-side spawn-point
         // search near the player and makes spawned zombies unable to reach us.
         if (State.EverJoined && State.EntityId > 0
-            && typeName is "NetPackageEntityPosAndRot" or "NetPackageEntityTeleport")
+            && kind is PackageKind.EntityPosAndRot or PackageKind.EntityTeleport)
         {
             try
             {
@@ -975,7 +1134,7 @@ public sealed class GameJoinClient
 
         // After join: best-effort world-death signals (stat health, chat GMSG, entity remove).
         if (State.EverJoined && !State.Died)
-            TryDetectWorldDeath(typeName, body, opt, log);
+            TryDetectWorldDeath(kind, body, opt, log);
     }
 
     void ApplySpawn(int entityId, float x, float y, float z, Action<string> log, string via)
@@ -1000,8 +1159,11 @@ public sealed class GameJoinClient
         }
         else
         {
+            if (State.JoinMs < 0)
+                State.JoinMs = (int)((System.Diagnostics.Stopwatch.GetTimestamp() - _connectTicks)
+                    * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             State.MarkJoined();
-            log($"STAGE Joined: entity={entityId}");
+            log($"STAGE Joined: entity={entityId} joinMs={State.JoinMs}");
         }
         // Ensure stage stays Joined after respawn (Advance may not regress, MarkJoined already Joined)
         if (State.EverJoined && State.Stage == JoinStage.SpawnedInWorld)
@@ -1018,8 +1180,11 @@ public sealed class GameJoinClient
         State.SpawnRequested = true;
         State.AwaitingRespawn = true;
         // Keep Died=true until spawn arrives so action loops do not restart early.
+        // Mask rather than Math.Abs: NetPackagePlayerSpawnedInWorld carries a
+        // raw int32 entity id with no range check, and Math.Abs(int.MinValue)
+        // throws, which would fault the bot task from inside the send path.
         var pkt = PackageCodec.BuildRequestToSpawnPlayer(
-            spawnReqId, chunkViewDim: 4 + (Math.Abs(State.EntityId) % 9));
+            spawnReqId, chunkViewDim: 4 + (int)(((long)State.EntityId & 0x7fffffff) % 9));
         if (!send(pkt))
         {
             State.AwaitingRespawn = false;
@@ -1035,9 +1200,9 @@ public sealed class GameJoinClient
     /// NetPackageEntityStatChanged body (from Assembly-CSharp write IL):
     /// entityId:i32, instigatorId:i32, enumStat:u8 (0=Health), value:f32, max:f32, maxMod:f32.
     /// </summary>
-    internal void TryDetectWorldDeath(string? typeName, byte[] body, Options opt, Action<string> log)
+    internal void TryDetectWorldDeath(PackageKind kind, byte[] body, Options opt, Action<string> log)
     {
-        if (typeName == "NetPackageEntityStatChanged" && body.Length >= 21 && State.EntityId > 0)
+        if (kind == PackageKind.EntityStatChanged && body.Length >= 21 && State.EntityId > 0)
         {
             int eid = BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(0));
             byte estat = body[8];
@@ -1046,14 +1211,14 @@ public sealed class GameJoinClient
             if (eid == State.EntityId && estat == 0 && value <= 0.01f)
             {
                 State.Died = true;
-                State.DeathCause = "world_killed";
+                State.DeathCause = DeathCause.WorldKilled;
                 log($"DEATH cause=world_killed entity={eid} via=EntityStatChanged health={value:0.##}");
             }
             return;
         }
 
-        if (typeName is "NetPackageEntityRemove" or "NetPackageEntityDespawn"
-            or "NetPackageRemoveEntity" or "NetPackageEntityDestroy")
+        if (kind is PackageKind.EntityRemove or PackageKind.EntityDespawn
+            or PackageKind.RemoveEntity or PackageKind.EntityDestroy)
         {
             if (body.Length >= 4)
             {
@@ -1061,21 +1226,24 @@ public sealed class GameJoinClient
                 if (eid == State.EntityId && State.EntityId > 0)
                 {
                     State.Died = true;
-                    State.DeathCause = "world_death";
+                    State.DeathCause = DeathCause.WorldDeath;
                     log($"DEATH cause=world_death entity={eid} via=entity_remove");
                 }
             }
             return;
         }
 
-        if (typeName is not ("NetPackageSimpleChat" or "NetPackageChat"
-            or "NetPackageGameMessage" or "NetPackageChatMessage"))
+        if (kind is not (PackageKind.SimpleChat or PackageKind.Chat
+            or PackageKind.GameMessage or PackageKind.ChatMessage))
             return;
 
         string text = ExtractPrintable(body);
         if (string.IsNullOrEmpty(text) || text.Length < 4) return;
 
-        log($"CHAT {Snippet(text, 160)}");
+        // Server chat carries whatever connected players typed plus the names
+        // the server puts in death GMSGs. Only its length is logged: the match
+        // below needs the text, the log file does not.
+        log($"CHAT chars={text.Length}");
 
         // Fold normalization forms before matching: an NFD name from argv
         // ("Zoe" + combining acute) and its NFC echo from the server relay are
@@ -1097,15 +1265,14 @@ public sealed class GameJoinClient
 
         State.Died = true;
         if (lower.Contains("drown"))
-            State.DeathCause = "world_drown";
+            State.DeathCause = DeathCause.WorldDrown;
         else if (lower.Contains("zombie") || lower.Contains("killed by"))
-            State.DeathCause = "world_killed";
+            State.DeathCause = DeathCause.WorldKilled;
         else if (lower.Contains("radiation"))
-            State.DeathCause = "world_radiation";
+            State.DeathCause = DeathCause.WorldRadiation;
         else
-            State.DeathCause = "world_death";
-        string snippet = Snippet(text, 120);
-        log($"DEATH cause={State.DeathCause} entity={State.EntityId} via=chat text={snippet}");
+            State.DeathCause = DeathCause.WorldDeath;
+        log($"DEATH cause={DeathCauseNames.Of(State.DeathCause)} entity={State.EntityId} via=chat chars={text.Length}");
     }
 
     // Whole-word substring match (allocation-free): "refake3" matches "refake3 died"
@@ -1125,49 +1292,14 @@ public sealed class GameJoinClient
         return false;
     }
 
-    /// <summary>Scrub server-controlled handshake text (auth keys, login-answer
-    /// data) before it reaches State/log lines: control characters would inject
-    /// newlines or terminal escapes into line-parsed logs. Each control char is
-    /// replaced by '?' so scrubbing stays visible; output bounded like chat.</summary>
-    static string SafeText(string? s)
-    {
-        if (string.IsNullOrEmpty(s)) return "";
-        var sb = new System.Text.StringBuilder(Math.Min(s.Length, 160));
-        foreach (char c in s)
-        {
-            // Stop at the snippet cap so a hostile oversized string cannot make
-            // the scrub loop itself the cost; Snippet still trims a split
-            // surrogate pair exactly as before.
-            if (sb.Length >= 160) break;
-            sb.Append(char.IsControl(c) ? '?' : c);
-        }
-        return Snippet(sb.ToString(), 160);
-    }
-
-    // Allocation-free letter probe (LINQ Any allocated an enumerator plus a
-    // delegate per chat/GMSG package on the joined receive path).
-    static bool HasLetter(string s)
-    {
-        foreach (char c in s)
-            if (char.IsLetter(c)) return true;
-        return false;
-    }
-
-    /// <summary>Truncate for logging without splitting a surrogate pair: chat
-    /// text is server-controlled and may end in emoji at the cut point.</summary>
-    static string Snippet(string s, int maxChars)
-    {
-        if (s.Length <= maxChars) return s;
-        int len = maxChars;
-        if (char.IsHighSurrogate(s[len - 1]))
-            len--;
-        return s[..len];
-    }
-
     /// <summary>Server-controlled chat/GMSG text for logging and death-word
-    /// matching. Both paths neutralize control characters: a hostile server must
-    /// not inject newlines or terminal escapes into line-parsed logs (the
-    /// harness greps PASS/FAIL lines), while letters survive for matching.</summary>
+    /// matching. Both paths neutralize line-forging characters: a hostile server
+    /// must not inject newlines or terminal escapes into line-parsed logs (the
+    /// harness greps PASS/FAIL lines). "Line-forging" is broader than C0: the
+    /// report lanes split the log with str.splitlines, which also breaks on
+    /// U+2028 and U+2029, which char.IsControl reports false for. The
+    /// length-prefixed path keeps every other character, so non-ASCII text still
+    /// matches; the fallback byte scan keeps printable ASCII only.</summary>
     internal static string ExtractPrintable(byte[] body)
     {
         if (body.Length == 0) return "";
@@ -1177,17 +1309,19 @@ public sealed class GameJoinClient
             using var r = new BinaryReader(ms, System.Text.Encoding.UTF8);
             if (body.Length >= 2)
             {
-                string s = r.ReadString();
-                if (s.Length >= 3 && HasLetter(s))
-                {
-                    var clean = new System.Text.StringBuilder(s.Length);
-                    foreach (char c in s)
-                        clean.Append(char.IsControl(c) ? '?' : c);
-                    return clean.ToString();
-                }
+                // ReadString consumed a well-formed 7-bit length and that many
+                // bytes, so the body is a string whatever the content is; only
+                // the character scrub applies. Falling through to the ASCII byte
+                // scan below when the text is short or letterless discarded the
+                // decode: "Zo" came back as "Z" and a two-kanji message as "",
+                // so a non-ASCII bot name could never match. The length is
+                // checked against the body before allocating: chat text is
+                // server-controlled and the prefix is not.
+                return RunReport.ScrubLineUnsafe(
+                    PackageCodec.ReadBoundedString(r, "chat text"));
             }
         }
-        catch { /* fall through */ }
+        catch { /* not a length-prefixed string; scan the bytes below */ }
 
         var sb = new System.Text.StringBuilder();
         foreach (byte b in body)
@@ -1196,95 +1330,5 @@ public sealed class GameJoinClient
             else if (sb.Length > 0 && sb[^1] != ' ') sb.Append(' ');
         }
         return sb.ToString().Trim();
-    }
-
-    /// <summary>In-process join against <see cref="MockGameServer"/> (shipped path for CI).</summary>
-    public static int RunSelfTestJoin(int actionCount, int seed, Action<string>? log, out JoinStateMachine sm)
-    {
-        using var server = new MockGameServer();
-        server.Start(0);
-        using var cts = new CancellationTokenSource();
-        var poll = Task.Run(() =>
-        {
-            while (!cts.Token.IsCancellationRequested)
-            {
-                server.Poll();
-                Thread.Sleep(2);
-            }
-        });
-
-        var client = new GameJoinClient();
-        // CI: die (client drown for mock), respawn, walk again. Live default is still no self-kill.
-        int rc = client.Run(new Options
-        {
-            Host = "127.0.0.1",
-            Port = server.Port,
-            PlayerName = "REFake",
-            TimeoutMs = 25_000,
-            ActionCount = Math.Max(actionCount, 12),
-            ActionSeed = seed,
-            ClientId = 1,
-            Mode = ActionLoop.BotMode.Wander,
-            Death = ActionLoop.DeathMethod.Drown,
-            WanderUntilDeath = true,
-            Respawn = true,
-            MaxLives = 2,
-            RespawnDelayMs = 100,
-            CohortSize = 1,
-            PaceMs = 5, // fast for CI
-            Log = log,
-        });
-        sm = client.State;
-
-        // Drain (monotonic: immune to wall-clock steps during the window).
-        // Do NOT call server.Poll() here: the background poller below is still
-        // running, and concurrent PollEvents() on one NetManager would dispatch
-        // its receive handlers on both threads at once.
-        var drain = Stopwatch.StartNew();
-        while (drain.ElapsedMilliseconds < 300) { Thread.Sleep(5); }
-        cts.Cancel();
-        try
-        {
-            poll.Wait(1000);
-        }
-        catch (AggregateException ex)
-        {
-            // A dead mock poller stalls the join (no challenge/login answer is
-            // ever serviced); the cause must be visible instead of surfacing as
-            // an unexplained 25s client timeout.
-            var baseEx = ex.GetBaseException();
-            log?.Invoke($"FAIL self-test poller faulted: {baseEx.GetType().Name}: {baseEx.Message}");
-        }
-
-        log?.Invoke(
-            $"SELFTEST server walksRecv={server.WalkPackages} jumpsRecv={server.JumpPackages} " +
-            $"flagsRecv={server.FlagPackages} chatRecv={server.ChatPackages} lookRecv={server.LookPackages} " +
-            $"drownsRecv={server.DrownPackages} suicidesRecv={server.SuicidePackages} killsRecv={server.KillPackages} " +
-            $"logins={server.LoginsAccepted} challengesOk={server.ChallengesOk} " +
-            $"deaths={sm.DeathCount} respawns={sm.RespawnCount}");
-
-        if (rc != 0 || !sm.EverJoined)
-            return 1;
-        if (sm.WalkActions < 1)
-        {
-            log?.Invoke($"FAIL actions walks={sm.WalkActions}");
-            return 1;
-        }
-        if (server.WalkPackages < 1)
-        {
-            log?.Invoke("FAIL server did not observe walk packages");
-            return 1;
-        }
-        if (sm.DeathCount < 2)
-        {
-            log?.Invoke($"FAIL expected 2 deaths for respawn loop, got {sm.DeathCount}");
-            return 1;
-        }
-        if (sm.RespawnCount < 1)
-        {
-            log?.Invoke($"FAIL expected respawn after first death, got {sm.RespawnCount}");
-            return 1;
-        }
-        return 0;
     }
 }

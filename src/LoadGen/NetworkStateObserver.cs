@@ -17,7 +17,11 @@ public sealed class NetworkStateObserver
     readonly Dictionary<int, Dictionary<string, float>> _cvars = new();
     readonly Dictionary<int, HashSet<string>> _buffs = new();
     readonly HashSet<int> _joinedEntities = new();
-    readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+    // Both stamps are injected: a real clock is the default, and a replay feeds
+    // the same virtual pair so the emitted file is byte-identical between two
+    // runs of the same package sequence.
+    readonly Func<DateTime> _utcNow;
+    readonly Func<long> _elapsedMs;
     long _sequence;
 
     /// <summary>True once the event sink failed. Emission stops permanently so
@@ -30,12 +34,21 @@ public sealed class NetworkStateObserver
 
     public NetworkStateObserver(
         int botId, IEnumerable<string> cvarFilters, IEnumerable<string> buffFilters,
-        Action<string> emit)
+        Action<string> emit,
+        Func<DateTime>? utcNow = null, Func<long>? elapsedMs = null)
     {
         _botId = botId;
         _cvarFilters = new HashSet<string>(cvarFilters, StringComparer.Ordinal);
         _buffFilters = new HashSet<string>(buffFilters, StringComparer.Ordinal);
         _emit = emit;
+        _utcNow = utcNow ?? (() => DateTime.UtcNow);
+        if (elapsedMs != null)
+            _elapsedMs = elapsedMs;
+        else
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            _elapsedMs = () => clock.ElapsedMilliseconds;
+        }
     }
 
     public bool Enabled => _cvarFilters.Count > 0 || _buffFilters.Count > 0;
@@ -67,13 +80,24 @@ public sealed class NetworkStateObserver
             botId = _botId,
             entityId,
             seq = NextSequence(),
-            elapsedMs = _clock.ElapsedMilliseconds,
+            // Wall clock in the same round-trip UTC shape the console lines
+            // carry. elapsedMs alone orders a bot's events among themselves;
+            // without a clock an event file cannot be lined up against the
+            // console transcript or a server-side capture, which is what tells
+            // a bot-side state change from a server-side one.
+            t = $"{_utcNow():O}",
+            elapsedMs = _elapsedMs(),
         });
         var buffs = BuffsFor(entityId);
         foreach (string name in _buffFilters)
             EmitState("buff", entityId, name, null, buffs.Contains(name), "joined-default");
     }
 
+    /// <summary>Feed one received package to the decoder. Runs on the client's
+    /// receive thread and throws <see cref="InvalidDataException"/> on a
+    /// malformed filtered body (bad length, or a legacy EntityBuffs version
+    /// whose names are hashed), so the caller must catch: a decode fault is
+    /// observation-only and must not take the join down.</summary>
     public void Observe(string packageType, ReadOnlySpan<byte> body)
     {
         if (!Enabled) return;
@@ -87,7 +111,7 @@ public sealed class NetworkStateObserver
     {
         using var reader = Reader(body);
         int entityId = reader.ReadInt32();
-        string name = reader.ReadString();
+        string name = PackageCodec.ReadBoundedString(reader, "CVar name");
         float operand = reader.ReadSingle();
         short operation = reader.ReadInt16();
         if (!_cvarFilters.Contains(name)) return;
@@ -103,7 +127,7 @@ public sealed class NetworkStateObserver
     {
         using var reader = Reader(body);
         int entityId = reader.ReadInt32();
-        string name = reader.ReadString();
+        string name = PackageCodec.ReadBoundedString(reader, "buff name");
         _ = reader.ReadSingle();
         bool adding = reader.ReadBoolean();
         _ = reader.ReadInt32();
@@ -140,7 +164,7 @@ public sealed class NetworkStateObserver
         var observedSnapshotCvars = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < cvarCount; i++)
         {
-            string name = stateReader.ReadString();
+            string name = PackageCodec.ReadBoundedString(stateReader, "snapshot cvar name");
             float value = stateReader.ReadSingle();
             if (_cvarFilters.Contains(name))
             {
@@ -162,7 +186,7 @@ public sealed class NetworkStateObserver
     {
         if (version < 2)
             throw new InvalidDataException($"legacy EntityBuffs version {version} has hashed names and is unsupported");
-        string name = reader.ReadString();
+        string name = PackageCodec.ReadBoundedString(reader, "snapshot buff name");
         _ = reader.ReadByte();
         _ = reader.ReadUInt32();
         _ = reader.ReadInt32();
@@ -209,7 +233,8 @@ public sealed class NetworkStateObserver
         active,
         source,
         seq = NextSequence(),
-        elapsedMs = _clock.ElapsedMilliseconds,
+        t = $"{_utcNow():O}",
+        elapsedMs = _elapsedMs(),
     });
 
     void Emit(object value)
@@ -245,8 +270,11 @@ public sealed class NetworkStateObserver
 
     /// <summary>Test seam: distinct entity ids currently holding cvar state.</summary>
     internal int TrackedCvarEntitiesForTests => _cvars.Count;
+    // The filter is an exact-name match (README), so the state it writes into
+    // uses the same rule as the buff table. A case-insensitive map here could
+    // only ever fold two names that already matched the filter exactly.
     Dictionary<string, float> CvarsFor(int entityId) =>
-        _cvars.TryGetValue(entityId, out var value) ? value : _cvars[entityId] = new(StringComparer.OrdinalIgnoreCase);
+        _cvars.TryGetValue(entityId, out var value) ? value : _cvars[entityId] = new(StringComparer.Ordinal);
     HashSet<string> BuffsFor(int entityId) =>
         _buffs.TryGetValue(entityId, out var value) ? value : _buffs[entityId] = new(StringComparer.Ordinal);
     static BinaryReader Reader(ReadOnlySpan<byte> body) =>

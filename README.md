@@ -1,4 +1,4 @@
-# 😱 Screamer (7DTD HordeLoadGen)
+# 😱 Screamer (LoadGen)
 
 > **Part of [HordeForge](https://github.com/hordeforge)**: High-Performance Systems Engineering for 7 Days to Die.
 
@@ -18,17 +18,38 @@ tests.
 
 **EAC/encrypted servers are unsupported.** The join client parses the
 `serverUseEAC` flag from `NetPackagePackageIds` and logs a NOTE, then proceeds
-and typically fails the login/encryption handshake - it does not implement the
+and typically fails the login/encryption handshake; it does not implement the
 EAC client or the encrypted channel. Do not imply current support for
 EAC-enabled or encrypted servers (see `TODO.md` Protocol compatibility); run
 bots against EAC-off test servers only.
 
 ## Requirements
 
-- .NET 8 SDK
-- 7DTD dedicated server (live joins only; `make build` always uses the pinned
-  NuGet LiteNetLib so binaries do not depend on a local install)
-- Optional: `uv` for Python tests
+`make doctor` checks the three build/test tools in this table at once and names
+whatever is missing. It does not look for a game install:
+
+| Tool | Needed for | Version |
+|---|---|---|
+| .NET SDK | build, selftest, C# unit tests | 8.0.x (pinned in `global.json`) |
+| `shellcheck` | `make lint` on `scripts/*.sh` | any recent release |
+| `uv` + Python | pytest gates, ruff, ty, and the interpreter every repo shell script runs its tools with (locked env from `uv.lock`) | Python >= 3.11 (`pyproject.toml`) |
+| 7DTD dedicated server | live joins only | V3.4.0 |
+
+`make test` (the lane CI runs) needs all three tools; a game install is never
+required for it, and `make build` always uses the pinned NuGet LiteNetLib so
+binaries do not depend on a local install.
+
+`uv` is required by the scenario, compare, bench and dedicated-start scripts
+too, not only by the test lane. They call their tools through `run_python`
+from `scripts/python_env.sh` (`uv run --locked`), so a report or scenario
+catalog reads the same JSON on a box whose system Python is a different
+minor; without `uv` on PATH the call fails with that name rather than
+falling back.
+
+Platform: Linux on x86-64, which is what CI runs (`ubuntu-latest`) and the only
+platform the runners and `make` lanes are written for. The load client itself
+(`src/LoadGen`) is .NET 8 and portable; the dedicated-start, scenario and bench
+scripts need bash, GNU coreutils and the Linux game server layout.
 
 Default dedicated install path:
 
@@ -38,11 +59,43 @@ Default dedicated install path:
 
 Override with `-p:GameDir=...` or `SEVENDTD_SERVER_DIR`. To build against a
 game install's LiteNetLib instead of the pinned NuGet package:
-`make build GAME_DIR=/path/to/dedicated`.
+`make build GAME_DIR=/path/to/dedicated`, or
+`LOADGEN_GAME_DIR=/path/to/dedicated` for the load lanes (`scripts/run_loadgen.sh`
+and everything that calls it). Both default to empty, so a normal build compiles
+against the pinned package on every machine.
+
+`make` pins `LC_ALL=C` and `TZ=UTC` for every recipe. The emitted assembly
+follows the ambient locale, so without the pin a runner's `LANG` decides which
+binary a source tree produces. Both stay overridable:
+`make build LC_ALL=en_US.UTF-8`.
+
+## Dependencies
+
+Three surfaces, all pinned: `uv.lock` (Python tooling, every download
+sha256-hashed) and `src/LoadGen.Tests/packages.lock.json` (the .NET test
+graph, content-hashed). The shipped client itself has no Python runtime
+dependency and one .NET package, LiteNetLib, exact-pinned because a bare
+NuGet version is a minimum that floats. Dependabot tracks all three, CI
+actions included.
+
+NuGet audits during restore over the whole resolved graph, and a published
+advisory (NU1901-NU1904) fails the lane rather than scrolling past in the log.
+
+`make sbom` writes the CycloneDX inventory of both lock files to
+`workspace/sbom/7dtd-loadgen.cdx.json`: every resolved package with the hash
+its lock recorded, for scanners and for whoever reads a release without
+checking out the tree. The NuGet side is scoped: `LiteNetLib` is `required`
+because it is compiled into the client, the rest restore into the test project
+and are `optional`. The tag lane renders the same document into the release
+run's summary, so a `vX.Y.Z` tag leaves the inventory behind instead of
+discarding it with the runner.
 
 ## Quick start
 
 ```bash
+# Preflight: names any missing tool before a lane fails on it
+make doctor
+
 # Build
 make build
 
@@ -140,19 +193,26 @@ COMPARE_APM=0 make compare-sut                  # skip the stock cost capture
 COMPARE_APM_SECONDS=15 make compare-sut         # smaller stock cost window
 ```
 
+`compare-consolidated` reads the playtest suites from the `7dtd-playtest`
+sibling checkout, so it needs that repo beside this one. Without it the run
+stops with the missing path rather than rewriting the committed ledger one
+shorter; pass `--playtest-root` to point it at another checkout.
+
 A non-default world never clobbers the canonical evidence: `--world
 Pregen08k01` (or `COMPARE_WORLD=Pregen08k01`) writes to
 `workspace/comparison/join-fast-pregen08k01/` unless the scenario id already
 carries the `-pregen08k01` suffix (the `compare-worlds` convention). A
 scenario id that encodes a world while `COMPARE_WORLD` disagrees is warned,
-never silently accepted.
+never silently accepted. `COMPARE_OUT` retargets the whole evidence tree, and
+each run dir under it is deleted before the server boots, so a value that is
+not a dedicated scratch dir is refused rather than wiped.
 
 Catalog: join-probe, wander-2bot, join-fast, probe-15s, horde-lite (spawn
 pressure), soak-4bot (sustained multi-bot). Each side carries a cost axis:
 the zdtd run embeds an APM tick snapshot, the stock run gets a 7dtd-server-apm
 capture over the connected window (`COMPARE_APM=0` to skip, the sibling
 `7dtd-server-apm` repo must have its bridge installed in the stock dedicated
-server). Both cost snapshots are reported, not diffed - their formats differ
+server). Both cost snapshots are reported, not diffed: their formats differ
 by design. Cost numbers (wall time, APM counters) are host-relative: compare
 runs under like conditions, and a busy host skews them (the behavioral axes
 are unaffected).
@@ -161,9 +221,13 @@ Output per scenario (`workspace/comparison/<scenario>/`): `stock/` and `zdtd/`
 run dirs (boot.log, loadgen.log, server.log, telnet.txt, surface.json) plus
 `REPORT.md` + `diff.json` (the normalized diff). Both servers get the same
 client knobs (`COMPARE_*`) and the same game options (zdtd boots with a
-serverconfig matching the stock run's live values). If a scenario cannot run on
-one server the report says NOT COMPARED; it is never reported as compared on
-one side's data alone.
+serverconfig carrying the stock run's live values, except the day lengths,
+which the stock start script overrides and the zdtd template does not). If a
+scenario cannot run on one server the report says NOT COMPARED; it is never
+reported as compared on one side's data alone. A one-sided rerun over an
+earlier two-sided run is reported the same way (the sides carry different
+`runId`s, so they are not a comparison of the same moment); re-run
+`--sut all` to compare.
 
 Details, axis definitions, status semantics and current findings:
 [`docs/SUT_COMPARE.md`](docs/SUT_COMPARE.md). Running the real stock client
@@ -184,7 +248,17 @@ make bench-report             # consolidate all laps -> bench-stock.md/.json
 BENCH_LAPS_ONLY=1 make bench-stock   # fast smoke: bench profile only
 BENCH_ADMIN_PORT=8084 make bench-stock   # admin telnet (docker owns 8081/8082)
 COMPARE_APM=0 make bench-stock       # skip the cost capture
+BENCH_LAP_FORCE=1 make bench-stock LAP=1   # replace an already-measured lap
 ```
+
+A lap number is one measured run, so `bench-stock` refuses to reuse
+`workspace/bench/lap<N>`: booting it again would load the same save (the
+previous lap's entities, claims and player profiles) and add a second APM
+session to the dir, so the rerun would measure the wrong world and
+`bench-report` would summarize whichever session sorts last. `BENCH_LAP_FORCE=1`
+replaces the lap instead of merging into it. `BENCH_OUT` moves the lap tree
+(`RE_SUT_WORLD` does the same for the zdtd boot) and both directories are
+deleted, so a value that is not a dedicated scratch dir is refused.
 
 The bench client mode: `--profile bench` presets the cohort (16 bots,
 15s ramp, 30s warm-up, 60s window, no telnet world pressure) and
@@ -212,16 +286,22 @@ tools/                 SUT-comparison capture/report + bench consolidation
 ## Workload controls
 
 The join runner accepts `--count` and `--concurrency` for cohort size, plus
-`--timeout` for the wall-clock budget. Bots default to wandering until death;
-`--mixed-actions`, `--mode`, `--actions`, `--pace-ms`, and `--seed` make shorter
+`--timeout` for the wall-clock budget in milliseconds (1 to 2147483647, about
+24.9 days). Bots default to wandering until death;
+`--mode`, `--actions`, `--pace-ms`, and `--seed` make shorter
 or deterministic action workloads possible. Use `--min-pass-rate` to require a
-minimum successful-client fraction.
+minimum successful-client fraction. The seed fixes every bot's action sequence
+and its think-time jitter, so two runs at the same seed issue the same packages
+in the same order; pacing still runs on real time, so step timestamps differ.
 
 Bot modes: `wander`, `mixed`, `chatty`, `combat`, `patrol`, `chaos`,
 `demolition`, `bait`, `kite`, and `traverse`. Demolition bots roam and repeatedly detonate
 real dynamite against terrain (falling-block, block-ticker, and chunk-resend
 pressure); `--max-dynamite` bounds charges per life (demolition default 200,
-others 3). Bait bots stand nearly still (tiny shuffle) so spawned zombies
+others 3). The per-life dynamite grant is issued over one cohort-shared telnet
+console by a background worker, so a bot never blocks its action loop on an
+admin round trip and the cohort opens one connection instead of one per life.
+Bait bots stand nearly still (tiny shuffle) so spawned zombies
 pursue a fixed cluster: pair with `7dtd-server-apm scenario run --rally` to measure
 AI/pathfinding/combat cost without chunk-streaming noise. Kite bots move in a
 slow continuous arc inside the leash so chasing zombies must repath every tick,
@@ -231,7 +311,7 @@ allocation and name the churn. Traverse bots drop the spawn leash and march in
 a straight line, streaming fresh chunks and tile entities across the map
 (validated: single bot roamed ~1800 m, a 10-bot cohort spread ~3700 m). Bots
 move at a real run speed (~6 m/s) and continuously reconcile their position with
-the server's authoritative corrections, like a real client - moving faster than
+the server's authoritative corrections, like a real client. Moving faster than
 that outruns the server's chunk streamer. Even while roaming, kernel chunk
 bandwidth stays modest (chunks compress well); the chunk COST the server pays is
 CPU + allocation (serialization), not network bytes. Join-mode
@@ -287,12 +367,12 @@ overrides `--bot-mode`. The sibling `7dtd-server-apm` canonical HEAVY load profi
 `../7dtd-server-apm/plans/profile.tiers.json` (see `../7dtd-server-apm/docs/LOAD_PROFILE.md`).
 
 **Named workload profiles** (`--profile`): `probe` (1 bot, bounded steps, no
-death - join/handshake health), `join-burst` (24 bots, simultaneous joins,
+death, join/handshake health), `join-burst` (24 bots, simultaneous joins,
 short steps), `steady-wander` (8 bots, endless wander soak), `death-soak`
 (6 combat bots, self-kill + respawn loop), `mixed` (12 weighted wander/combat
 with deaths). Presets apply before the arg loop, so an explicit flag on the
-same command line overrides the profile; unknown names exit 3 with the valid
-list.
+same command line overrides the profile; an unknown name exits 2 and prints the
+valid list.
 
 Live tests can create world pressure through server telnet. Relevant options
 include `--no-spawn-zombies`, `--telnet-host`, `--telnet-port`
@@ -322,18 +402,19 @@ mid-run or silently changing gate semantics.
 | `LOADGEN_MODE` | `probe` | `probe` \| `join` \| `self-test` \| `self-test-join` |
 | `LOADGEN_HOST` | `127.0.0.1` | target server host |
 | `LOADGEN_PORT` | `26902` | LiteNet data port = ServerPort + 2 |
-| `LOADGEN_COUNT` | `2` | cohort size, >= 1 |
+| `LOADGEN_COUNT` | `2` | cohort size, >= 1 (the runner caps at 1000) |
 | `LOADGEN_CONCURRENCY` | `0` (auto) | live-bot cap; 0 = count for joins |
 | `LOADGEN_TIMEOUT` | `8000` (`make join`: `3600000`) | per-run wall clock, ms > 0 |
 | `LOADGEN_ACTIONS` | `24` | steps after join; 0 = endless wander until death/timeout |
 | `LOADGEN_MIN_PASS_RATE` | `0.95` | successful-client fraction, 0..1 |
-| `LOADGEN_RAMP_MS` | `0` | join stagger window, clamped 0..3600000 |
+| `LOADGEN_RAMP_MS` | `0` | join stagger window; outside 0..3600000 exits 2 rather than clamping |
 | `LOADGEN_QUIET` | unset | non-empty silences probe/self-test logs |
+| `LOADGEN_ALLOW_OVERLAP` | unset | `1` skips the per-target rerun lock that otherwise fails a second cohort, a dedicated boot, a `compare-sut` run or a `bench-stock` lap, against the same host:port |
 | `LOADGEN_SELF_TEST` | `0` | `1` forces self-test mode |
-| `LOADGEN_BOT_MODE` | auto | one of the bot modes listed above |
+| `LOADGEN_BOT_MODE` | unset | one of the bot modes listed above; unset means the CLI default, `wander` until world death |
 | `LOADGEN_BOT_MIX` | empty | weighted mix, e.g. `traverse:35,combat:20` (overrides `LOADGEN_BOT_MODE`) |
-| `LOADGEN_DEATH` | auto | `none` \| `drown` \| `suicide` \| `killed` \| `random` |
-| `LOADGEN_PACE_MS` | mode default | ms between action steps |
+| `LOADGEN_DEATH` | unset | `none` \| `drown` \| `suicide` \| `killed` \| `random`; unset means the CLI default, `none` (no client self-kill) |
+| `LOADGEN_PACE_MS` | mode default | ms between action steps, 0 or more; below 0 exits 2 (a negative value would pace at the mode default instead) |
 | `LOADGEN_SEED` | `42` | action RNG seed for reproducible runs |
 | `LOADGEN_NO_SPAWN` | unset | non-empty disables telnet zombie spawns |
 | `LOADGEN_SPAWN_ENTITY` | `zombieBoe` | comma-separated entity classes |
@@ -352,7 +433,8 @@ mid-run or silently changing gate semantics.
 A secret on the command line is visible in `ps` output to every user on the
 host, so both credentials come from the environment and there is no flag for
 either. Passing `--key`, `--password`, or `--telnet-password` exits 2 naming the
-environment variable to use; the refusal never echoes the value.
+environment variable to use, in every mode (probe, `--join`, `--self-test`,
+`--self-test-join`); the refusal never echoes the value.
 
 | Secret | Environment variable | Default |
 |---|---|---|
@@ -360,7 +442,7 @@ environment variable to use; the refusal never echoes the value.
 | dedicated admin telnet password | `LOADGEN_TELNET_PASSWORD` | `retest` (test-only lab credential) |
 
 Treat both as test-only; do not expose the configured ports publicly
-(`docs/THREAT_MODEL.md` R2).
+(`docs/THREAT_MODEL.md` R1 and R3).
 
 ### Dedicated server start variables
 
@@ -371,17 +453,38 @@ Consumed by `scripts/start_dedicated_*.sh` (also listed in `make help`):
 `RE_ENEMY_DIFFICULTY` (1), `RE_TELNET_PORT` (8081), `RE_DYNAMIC_MESH`
 (false).
 
+Also read there, each with a format the start script enforces or refuses:
+`SANDBOX_ROOT` (sibling `7dtd-sandbox` checkout that renders the serverconfig;
+start fails by name when absent), `MONO_ENV_OPTIONS` (appended with
+`--jitmap` when it lacks one), `RE_ADMIN_STEAM_ID64` (17-digit Steam id64
+granted admin), `RE_ADMIN_EOS_ID` (32 hex chars), `RE_ADMIN_WEB_PASSWORD`
+(dashboard webuser secret; only its hash is written, plaintext is never
+logged and the variable is unset after use), `RE_SCENARIO_PACK` (RealEarth
+world pack, one of the names `start_dedicated_realearth.sh` accepts),
+`REALEARTH_ROOT`, `SEVENDTD_GAME_DIR`, `SEVENDTD_APM_DIR`.
+
 ### Comparison, bench, and stress lanes
 
 - SUT compare: `COMPARE_COUNT`, `COMPARE_TIMEOUT_MS`, `COMPARE_WORLD`,
   `COMPARE_HOST`, `COMPARE_ACTIONS`, `COMPARE_APM`, `COMPARE_APM_SECONDS`,
   `COMPARE_TELNET_PORT_STOCK` / `COMPARE_TELNET_PORT_ZDTD`,
   `COMPARE_TELNET_PASSWORD` (`SCENARIO` / `SUT` are make variables).
+- SUT compare spawn and snapshot knobs: `COMPARE_SPAWN_ENTITY`,
+  `COMPARE_SPAWN_PER_PLAYER`, `COMPARE_SPAWN_EVERY_MS`,
+  `COMPARE_SNAPSHOT_DELAY_MS`, `COMPARE_OUT`.
+- SUT under test (`scripts/sut_zdtd.sh`): `RE_SUT_PORT` (27120),
+  `RE_SUT_ADMIN_PORT` (8082), `RE_SUT_WORLD`, `RE_SUT_WORLD_NAME`,
+  `RE_SUT_GAME_DIR`, `RE_SUT_SERVERCONFIG`, `RE_SUT_LOGFILE`, plus `ZIG` and
+  the sibling `ZDTD_ROOT` checkout. Ports and the world name are range-checked
+  before anything is wiped or started.
 - Bench lane: `LAP` (make variable), `BENCH_LAPS_ONLY`, `BENCH_ADMIN_PORT`.
 - Blood-moon stress profile: `BM_PLAYERS` (64), `BM_ZOMBIES` (1000),
-  `BM_GAMESTAGE` (250), `BM_HOLD_S` (0); telnet credential honors
-  `LOADGEN_TELNET_PASSWORD` (`SEVENDTD_TELNET_PASSWORD` accepted as legacy alias).
-- Capacity sweep: `SWEEP_STEP`, `SWEEP_MAX`, `SWEEP_BUDGET_MS`.
+  `BM_GAMESTAGE` (250), `BM_HOLD_S` (0), `BM_FRAME_BUDGET_MS` (55, the
+  ms/frame ceiling the ~20 TPS verdict is judged against); telnet credential
+  honors `LOADGEN_TELNET_PASSWORD` (`SEVENDTD_TELNET_PASSWORD` accepted as
+  legacy alias).
+- Capacity sweep: `SWEEP_STEP`, `SWEEP_MAX`, `SWEEP_BUDGET_MS`,
+  `CAPTURE_AT_CEILING` (`1` runs a full APM capture at the break point).
 - Live RealEarth pytest gates: `LOADGEN_LIVE_REALEARTH=1`, `REALEARTH_ROOT`,
   `LOADGEN_TEST_SCRATCH`.
 
@@ -395,15 +498,18 @@ dedicated host (validated on a stock V3.1.0 dedi, 2026-08-10):
 
 - **Threads/memory:** each live bot pins one ThreadPool thread (~1 MB stack,
   provisioned up-front so `--ramp-ms` is the real gate; see the JOIN_LOAD
-  comment in `Program.cs`). 1000 bots = ~1 GB of thread stacks before game
+  comment in `Program.Join.cs`). 1000 bots = ~1 GB of thread stacks before game
   cost. Prefer fewer bots + server-side zombie spawn for load, not more bots.
 - **Loopback IPs:** unique `127.x.x.x` binds bypass the server's per-IP 500 ms
   connect throttle. On stock Linux `lo` is configured as `127.0.0.1/8`, so the
   whole /8 is bindable (~16.7M addresses; `LoopbackBindForIndex` walks exactly
   that space). Past it, bots share IPs and the throttle re-engages (slower
-  join, not an error).
+  join, not an error). A host that does not route `127.0.0.0/8` (macOS routes
+  `127.0.0.1/32`) makes the client log one `NOTE loopback bind map
+  unavailable` per bot and fall back to a shared `127.0.0.1`, the same
+  slower-join cost rather than a failed cohort.
 - **Server-side caps:** the dedicated server has its own limits that bound a
-  bot cohort - MaxPlayers (join denial past it, `NetPackagePlayerDenied`
+  bot cohort: MaxPlayers (join denial past it, `NetPackagePlayerDenied`
   reason 2), the LiteNetLib join-churn race under >12 simultaneous joins
   (mitigate with `--ramp-ms`, see the Verified-game-builds / join-flake note
   above), and world-spawn caps (MaxSpawnedZombies).
@@ -430,18 +536,50 @@ dedicated host (validated on a stock V3.1.0 dedi, 2026-08-10):
 
 ## Verified game builds
 
-Join + golden-wire fixtures are verified against **7DTD V3.1.0 (b14)** dedicated
-(`GameVersion 1.3.10.14`, `PackageCodec.GameVersion`). The join client reads the
-server's version from `NetPackagePackageIds` and builds its `PlayerLogin` from it
-(VersionAuthorizer compares `LongStringNoBuild`, e.g. "V 3.1"), so joining a
-nearby minor/branch build works without a client change; the golden-wire body
-size constants and `PackageIds` map count (189) are V3.1.0-specific and fail
-loudly (`FAIL golden-wire`) on a different build - bump `GameVersion` and
-re-verify against the new dump before shipping a fixture for another release.
-**Live re-verified 2026-08-10:** a full join against the stock V3.1.0 dedi
-reported `PackageIdsReceived: ver=V 3.1.0 (1.3.10.14) maps=189 eac=False`,
-`LoginAnswered: allowed=True` - the golden-wire's map count and the census
-(`docs/network.md`: 189 of 193 registered) match observed traffic exactly.
+`PackageCodec.GameVersion` is pinned to **V3.4.0 (b10)** (previously V3.3.0
+b18), i.e. `VersionInfo(1, 3, 40, 10)`: the engine packs release `V` as
+release=1, major=3, and minor=40 for "3.4.0", and `Constants..cctor` builds that
+tuple. The join client reads the server's version from `NetPackagePackageIds`
+and builds its `PlayerLogin` from it (VersionAuthorizer compares
+`LongStringNoBuild`, where the display form packs Minor as `mid*10 + patch`, so
+40 renders as "V 3.4.0"), so joining another build of the same branch works
+without a client change. The golden-wire body size constants and the checked-in
+`PackageIds` head fixtures (V3.0.1 b4 and V3.1.0 b14, map count 189) are
+build-specific and fail loudly (`FAIL golden-wire`) on a different build. Bump
+`GameVersion` and re-verify against the new dump before shipping a fixture for
+another release.
+
+The b10 wire registry holds 190 packages (ids 0..189), up from 188 in b18.
+`NetPackageDroneRecoveryRequest` (45, ToServer) and
+`NetPackageDroneRecoveryResponse` (46, ToClient) are new, every id above 46
+moved +2, and `NetPackageLight` is 187; no package body layout changed. The old
+b18 id table is gone: it was inferred from metadata order and was short by four
+nested registrations the IL walk did not count. `StockWireIds` now carries
+the table a stock V3.4.0 b10 client saw in a 2026-11-05 live join
+(`../7dtd-engine-research/.scratch/livejoin-v340/join-v340.pcap`, mirrored in
+that repo's `workspace/outputs/wire/netpackage-ids-v3.4.0.json`), and
+`--golden-wire` cross-checks it against the body builders. The client still
+resolves ids from the server's advertised mapping by name, so the table is
+evidence, not a routing path.
+
+**Live re-verified 2026-11-05 against stock V3.4.0 (b10)**, the dedicated
+install at `~/.cache/zdtd-scratch/sdtd_v340` (`LinuxServer 64 Bit`, Navezgane,
+Local platform, EAC off): a full join reported
+`PackageIdsReceived: ver=V 3.4.0 (1.3.40.10) maps=190 eac=False`,
+`LoginAnswered: allowed=True`, and a four-bot 45 s wander cohort met the pass
+rate at 100 % with no disconnects. Logs and hashes are under `.scratch/live/`
+(`loadgen-load.log`, `loadgen-stats.json`, `server_stdout2.log`).
+
+Two harness conditions came out of that run. The stock server accepts the Local
+platform only when its `platform.cfg` lists `Local` in `serverplatforms`; the
+shipped file does not, and the server then answers
+`Kicking player (Unsupported client platform: Local)`. The join also needs the
+game's bundled `LiteNetLib.dll`, not the NuGet fallback: `make build` restored
+the fallback and every bot failed with `ConnectionFailed` before a single
+package arrived, while `make build GAME_DIR=<install>` joined on the first
+attempt. Set `LOADGEN_GAME_DIR` for the shell runners, which pass it as
+`GameDir`.
+
 The post-login package set received by a fresh bot (ConfigFile x42, AuthState,
 IdMapping, WorldSpawnPoints, WorldInfo, WorldAreas, PlayerLoginAnswer,
 PlayerId, Localization, DecoUpdate; no EntitySpawn without other entities)
@@ -453,7 +591,10 @@ Each client logs its join stage, actions, death cause, respawn count, and final
 failure reason. The cohort summary and process exit code are the automation
 contract: a probe proves network reachability, while a successful join test
 proves the expected handshake and action path completed at the configured pass
-rate. Preserve logs alongside the server configuration and APM session when
+rate. The summary's `JOIN_LATENCY` line (and the stats JSON's `joinMsP50`,
+`joinMsP95`, `joinMsMax`) reports handshake latency per bot and across the
+cohort: connect request to server-confirmed spawn, excluding bots that never
+joined. Preserve logs alongside the server configuration and APM session when
 comparing runs.
 
 ## Reproducible performance runs
@@ -466,10 +607,25 @@ the sibling `7dtd-server-apm` project to decide whether a change improved perfor
 
 ## Development and cleanup
 
+New contributors: [`CONTRIBUTING.md`](CONTRIBUTING.md) is the runnable path
+(setup, verification, edit-test loop, layout).
+
+Upgrading: [`CHANGELOG.md`](CHANGELOG.md) is the release record, and its
+`[Unreleased]` section names every breaking change with the replacement and the
+migration step.
+
 ```bash
 make selftest  # in-process mock join and respawn; no game server required
-make test      # build + self-test-join + C# unit tests + pytest gates
+make test      # lint + build + self-test-join + C# unit tests + pytest gates
+               # (this is the whole verification; CI runs exactly this)
 make clean     # remove C# bin/ and obj/
+```
+
+The edit-test loop, one test at a time:
+
+```bash
+make unittest-one T=JoinStateMachineTests   # C# test by name substring
+make pytest-one T=test_procs                # Python gate by name substring
 ```
 
 The mock tests validate protocol layouts and state transitions, but a live
@@ -477,7 +633,7 @@ server run is still required to validate compatibility with a particular 7DTD
 release. `--golden-wire` cross-checks package body layouts against the
 independent IL-derived wire docs in `7dtd-engine-research/docs/network/protocol-packages.md`
 §6.23 (e.g. `NetPackageEntityPosAndRot`: `rot:Vector3` at byte 17 when
-`bUseQRotation=false`, `qrot:Quaternion` when true - both sources agree).
+`bUseQRotation=false`, `qrot:Quaternion` when true; both sources agree).
 
 Current protocol, workload, and operations work is tracked in
 [`TODO.md`](TODO.md).
@@ -493,7 +649,7 @@ Current protocol, workload, and operations work is tracked in
   mitigates. This repo's server wrapper is also the **live-verification rig** for
   scheduled stock behavior: the research corpus's live runs (air drop, wandering
   horde, blood-moon start, save-format round-trips, weather state; `settime`-driven,
-  bot-joined) boot through `scripts/start_dedicated_*.sh` - see
+  bot-joined) boot through `scripts/start_dedicated_*.sh`; see
   `7dtd-engine-research/docs/meta/re-methodology.md` 5e. Any save these sessions produce is
   machine-checked against the documented on-disk codecs by
   `7dtd-engine-research/tools/save_roundtrip_check.py` (`make save-roundtrip` there):
@@ -507,7 +663,8 @@ Current protocol, workload, and operations work is tracked in
   throttles.
 - Empty height-test style maps often lack AI spawn points; use a stock pregen
   or RWG 4k for real POI/sleeper activity.
-- Admin `kill` fallback fires when scouts/`se` cannot place zombies, keeping
+- Admin `kill` fallback fires when `spawnscouts` / `spawnentity` cannot place
+  zombies, keeping
   death/respawn soak working on such maps (`--no-kill-fallback` disables it;
   default on).
 - Fake clients are test actors, not gameplay-compatible replacements for the

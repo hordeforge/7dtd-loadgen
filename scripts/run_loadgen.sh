@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # LiteNetLib simulated-client probe (1..1000+ in one process).
 # Not a full game client: connectivity + handshake progress for CI / load.
+#
+# Env:    LOADGEN_GAME_DIR     build against this game install's LiteNetLib
+#                             instead of the pinned NuGet package (same opt-in
+#                             as `make build GAME_DIR=...`)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/python_env.sh
+source "$ROOT/scripts/python_env.sh"
+# shellcheck source=scripts/harness_lib.sh
+source "$ROOT/scripts/harness_lib.sh"
 DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.cache/dotnet-sdk}"
 export PATH="${DOTNET_ROOT}:${PATH}"
 HOST="${LOADGEN_HOST:-127.0.0.1}"
@@ -17,10 +25,10 @@ MIN_PASS="${LOADGEN_MIN_PASS_RATE:-0.95}"
 RAMP_MS="${LOADGEN_RAMP_MS:-0}"
 QUIET="${LOADGEN_QUIET:-}"
 SELF_TEST="${LOADGEN_SELF_TEST:-0}"
-# MODE: probe (default) | join | self-test-join
+# MODE: probe (default) | join | self-test | self-test-join
 MODE="${LOADGEN_MODE:-probe}"
 ACTIONS="${LOADGEN_ACTIONS:-24}"
-# Bot behaviour (join only). Empty = CLI scale defaults (wander@1, mixed@count>=2)
+# Bot behaviour (join only). Empty = CLI default (wander until world death).
 BOT_MODE="${LOADGEN_BOT_MODE:-}"
 # Weighted per-bot mode mix, e.g. "traverse:35,combat:20,bait:15". Overrides BOT_MODE.
 BOT_MIX="${LOADGEN_BOT_MIX:-}"
@@ -47,6 +55,30 @@ if [[ "$SELF_TEST" == "1" ]]; then
   MODE="self-test"
 fi
 
+# Fail on a knob that cannot mean what it says, before the build and the run.
+# An unknown LOADGEN_MODE would otherwise fall through the case below to the
+# probe branch, and a non-numeric COUNT aborts later inside an arithmetic
+# expansion with a bash error that names neither the variable nor the run.
+bad() { echo "ERROR: $1" >&2; exit 2; }
+case "$MODE" in
+  probe|join|self-test|self-test-join) ;;
+  *) bad "LOADGEN_MODE=$MODE is not one of probe|join|self-test|self-test-join" ;;
+esac
+int_in_range() {  # NAME VALUE MIN MAX
+  [[ "$2" =~ ^[0-9]+$ ]] || bad "$1=$2 is not a non-negative integer"
+  (( 10#$2 >= $3 && 10#$2 <= $4 )) || bad "$1=$2 is outside $3..$4"
+}
+int_in_range LOADGEN_PORT "$PORT" 1 65535
+int_in_range LOADGEN_COUNT "$COUNT" 1 1000
+int_in_range LOADGEN_TIMEOUT "$TIMEOUT" 1 2147483647
+int_in_range LOADGEN_ACTIONS "$ACTIONS" 0 2147483647
+int_in_range LOADGEN_RAMP_MS "$RAMP_MS" 0 3600000
+[[ -n "$CONCURRENCY" ]] && int_in_range LOADGEN_CONCURRENCY "$CONCURRENCY" 0 1000
+[[ -n "$TELNET_PORT" ]] && int_in_range LOADGEN_TELNET_PORT "$TELNET_PORT" 1 65535
+if ! [[ "$MIN_PASS" =~ ^([01](\.[0-9]+)?|0?\.[0-9]+|1(\.0+)?)$ ]]; then
+  bad "LOADGEN_MIN_PASS_RATE=$MIN_PASS is not a fraction in 0..1"
+fi
+
 # Overlap guard (rerun safety): two cohorts against the same target carry
 # identical bot names, so every login kicks the other cohort's session into its
 # rejoin loop for the full wall clock, both telnet pressure loops double the
@@ -57,24 +89,15 @@ fi
 # not the target, so they never take the lock. Deliberate overlaps opt out
 # with LOADGEN_ALLOW_OVERLAP=1.
 case "$MODE" in
-  join|probe)
-    if [[ "${LOADGEN_ALLOW_OVERLAP:-0}" != "1" ]] && command -v flock >/dev/null 2>&1; then
-      lock_tag="$(printf '%s' "${HOST}-${PORT}" | tr -c 'A-Za-z0-9._-' '_')"
-      LOCK_FILE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/7dtd-loadgen-${lock_tag}.lock"
-      exec 9>"$LOCK_FILE"
-      if ! flock -n 9; then
-        echo "ERROR: another loadgen run holds $LOCK_FILE (target $HOST:$PORT)." >&2
-        echo "       A second cohort would kick-rejoin the first (identical bot names)," >&2
-        echo "       double the telnet world pressure, and clobber shared output files." >&2
-        echo "       Wait for it to finish, stop it, or set LOADGEN_ALLOW_OVERLAP=1." >&2
-        exit 4
-      fi
-    fi
-    ;;
+  join|probe) acquire_run_lock "$HOST" "$PORT" 9 "cohort" ;;
 esac
 
-echo "=== 7DTD load generator ==="
-echo "Mode=$MODE Host=$HOST Port=$PORT Count=$COUNT Concurrency=${CONCURRENCY:-auto} Timeout=${TIMEOUT}ms bot=${BOT_MODE:-auto} death=${DEATH:-auto}"
+# The runner's own status goes to stderr: the client's stdout is the run
+# record (LOAD_SUMMARY, PASS: join, per-bot lines) and callers pipe it, so a
+# second "PASS:" line from the wrapper would give `| grep '^PASS'` two answers
+# for one run.
+echo "=== 7DTD load generator ===" >&2
+echo "Mode=$MODE Host=$HOST Port=$PORT Count=$COUNT Concurrency=${CONCURRENCY:-auto} Timeout=${TIMEOUT}ms bot=${BOT_MODE:-auto} death=${DEATH:-auto}" >&2
 
 if [[ ! -x "$DOTNET_ROOT/dotnet" && ! -x "$(command -v dotnet 2>/dev/null || true)" ]]; then
   echo "ERROR: dotnet SDK not found (set DOTNET_ROOT)" >&2
@@ -85,10 +108,14 @@ fi
 if (( COUNT >= 100 )); then
   # best-effort; ignore if not permitted
   ulimit -n 65535 2>/dev/null || ulimit -n 16384 2>/dev/null || true
-  echo "ulimit -n = $(ulimit -n 2>/dev/null || echo unknown)"
+  echo "ulimit -n = $(ulimit -n 2>/dev/null || echo unknown)" >&2
 fi
 
-dotnet build "$PROJ" -c Release -v q
+# Empty GameDir pins the build to the NuGet LiteNetLib the CI graph restores,
+# the same as the Makefile build lane. Without it a machine with a game install
+# compiles against the dedicated's own LiteNetLib.dll and ships a different
+# binary for the same source. Opt back in with LOADGEN_GAME_DIR=<install>.
+dotnet build "$PROJ" -c Release -v q -p:GameDir="${LOADGEN_GAME_DIR:-}"
 # set -e would exit here silently when neither artifact exists; say what is missing.
 if [[ ! -f "$EXE" && ! -f "$OUT_DIR/7dtd-loadgen.dll" ]]; then
   echo "ERROR: built client not found at $EXE (build reported success?)" >&2
@@ -99,6 +126,9 @@ LOG="${SCRATCH_OUT:-$ROOT/src/LoadGen/bin}/simulated_client.log"
 mkdir -p "$(dirname "$LOG")"
 
 args=()
+# Optional join knob: forwarded only when the env override is non-empty, so an
+# unset env leaves the client's own default in place.
+opt() { if [[ -n "$2" ]]; then args+=("$1" "$2"); fi; }
 case "$MODE" in
   self-test-join)
     args+=(--self-test-join --actions "$ACTIONS" --log "$LOG")
@@ -112,23 +142,23 @@ case "$MODE" in
     # Secrets are NOT forwarded as argv (ps-visible). The client reads
     # LOADGEN_KEY / LOADGEN_TELNET_PASSWORD from its inherited environment;
     # an explicit flag on the CLI still overrides the env.
-    if [[ -n "$BOT_MIX" ]]; then args+=(--bot-mix "$BOT_MIX"); fi
-    if [[ -n "$BOT_MODE" ]]; then args+=(--mode "$BOT_MODE"); fi
-    if [[ -n "$DEATH" ]]; then args+=(--death "$DEATH"); fi
-    if [[ -n "$PACE_MS" ]]; then args+=(--pace-ms "$PACE_MS"); fi
-    if [[ -n "$SPAWN_ENTITY" ]]; then args+=(--spawn-entity "$SPAWN_ENTITY"); fi
-    if [[ -n "$SPAWN_PER_PLAYER" ]]; then args+=(--spawn-per-player "$SPAWN_PER_PLAYER"); fi
-    if [[ -n "$SPAWN_EVERY_MS" ]]; then args+=(--spawn-every-ms "$SPAWN_EVERY_MS"); fi
-    if [[ -n "$TELNET_HOST" ]]; then args+=(--telnet-host "$TELNET_HOST"); fi
-    if [[ -n "$TELNET_PORT" ]]; then args+=(--telnet-port "$TELNET_PORT"); fi
-    if [[ -n "$BENCH_WARMUP_MS" ]]; then args+=(--bench-warmup-ms "$BENCH_WARMUP_MS"); fi
-    if [[ -n "$BENCH_WINDOW_MS" ]]; then args+=(--bench-window-ms "$BENCH_WINDOW_MS"); fi
-    if [[ -n "$HORDE_EVERY_MS" ]]; then args+=(--horde-every-ms "$HORDE_EVERY_MS"); fi
-    if [[ -n "$HORDE_WAVES" ]]; then args+=(--horde-waves "$HORDE_WAVES"); fi
-    if [[ -n "$MAX_DYNAMITE" ]]; then args+=(--max-dynamite "$MAX_DYNAMITE"); fi
+    opt --bot-mix "$BOT_MIX"
+    opt --mode "$BOT_MODE"
+    opt --death "$DEATH"
+    opt --pace-ms "$PACE_MS"
+    opt --spawn-entity "$SPAWN_ENTITY"
+    opt --spawn-per-player "$SPAWN_PER_PLAYER"
+    opt --spawn-every-ms "$SPAWN_EVERY_MS"
+    opt --telnet-host "$TELNET_HOST"
+    opt --telnet-port "$TELNET_PORT"
+    opt --bench-warmup-ms "$BENCH_WARMUP_MS"
+    opt --bench-window-ms "$BENCH_WINDOW_MS"
+    opt --horde-every-ms "$HORDE_EVERY_MS"
+    opt --horde-waves "$HORDE_WAVES"
+    opt --max-dynamite "$MAX_DYNAMITE"
     if [[ -n "$NO_SPAWN" ]]; then args+=(--no-spawn-zombies); fi
-    if [[ -n "$SEED" ]]; then args+=(--seed "$SEED"); fi
-    if [[ -n "${LOADGEN_STATS_JSON:-}" ]]; then args+=(--stats-json "$LOADGEN_STATS_JSON"); fi
+    opt --seed "$SEED"
+    opt --stats-json "${LOADGEN_STATS_JSON:-}"
     if [[ "$RAMP_MS" != "0" ]]; then args+=(--ramp-ms "$RAMP_MS"); fi
     ;;
   *)
@@ -170,10 +200,11 @@ if mkdir -p "$(dirname "$MANIFEST")" \
       LOADGEN_COUNT="$COUNT" LOADGEN_CONCURRENCY="$CONCURRENCY" LOADGEN_TIMEOUT="$TIMEOUT" \
       LOADGEN_ACTIONS="$ACTIONS" LOADGEN_RAMP_MS="$RAMP_MS" LOADGEN_BOT_MODE="$BOT_MODE" LOADGEN_BOT_MIX="$BOT_MIX" \
       LOADGEN_DEATH="$DEATH" LOADGEN_MANIFEST_PATH="$MANIFEST" \
+      LOADGEN_SCENARIO_ID="${LOADGEN_SCENARIO_ID:-}" \
       LOADGEN_MAX_DYNAMITE="$MAX_DYNAMITE" LOADGEN_SEED="$SEED" LOADGEN_SPAWN_ENTITY="$SPAWN_ENTITY" \
       LOADGEN_SPAWN_PER_PLAYER="$SPAWN_PER_PLAYER" LOADGEN_SPAWN_EVERY_MS="$SPAWN_EVERY_MS" \
-      python3 "$ROOT/scripts/loadgen_manifest.py"; then
-  echo "manifest: $MANIFEST"
+      run_python "$ROOT/scripts/loadgen_manifest.py"; then
+  echo "manifest: $MANIFEST" >&2
 else
   echo "WARN: manifest write failed for $MANIFEST; client exit code $rc preserved" >&2
 fi
@@ -191,8 +222,8 @@ if [[ -n "$SCRATCH_OUT" && -d "$SCRATCH_OUT" && -f "$LOG" ]]; then
 fi
 
 if (( rc == 0 )); then
-  echo "PASS: $COUNT simulated client(s) (exit 0)"
+  echo "PASS: $COUNT simulated client(s) (exit 0)" >&2
   exit 0
 fi
-echo "FAIL: simulated client load count=$COUNT exit=$rc"
+echo "FAIL: simulated client load count=$COUNT exit=$rc" >&2
 exit "$rc"

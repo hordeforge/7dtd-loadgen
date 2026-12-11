@@ -41,6 +41,25 @@ public sealed class ExtractPrintableTests
     }
 
     [Fact]
+    public void StringPath_KeepsShortNonAsciiText()
+    {
+        // The decode succeeded, so the text stands whatever its length. Falling
+        // back to the ASCII byte scan on the "too short" probe used to rewrite
+        // "Zo" as "Z" and a two-kanji message as "", so a non-ASCII bot name
+        // could never match its own death line.
+        Assert.Equal("Zo", GameJoinClient.ExtractPrintable(NetStringBody("Zo")));
+        Assert.Equal("日本", GameJoinClient.ExtractPrintable(NetStringBody("日本")));
+    }
+
+    [Fact]
+    public void StringPath_KeepsAstralTextWhole()
+    {
+        // A surrogate pair is neither a control character nor split by the
+        // scrub; the text has to survive intact for name matching.
+        Assert.Equal("Bot\U0001f600", GameJoinClient.ExtractPrintable(NetStringBody("Bot\U0001f600")));
+    }
+
+    [Fact]
     public void ByteFallbackPath_AlreadyStripped()
     {
         var body = new byte[] { 0x05, 0x00, 0x64, 0x69, 0x65, 0x64, 0x0A }; // "died\n" + junk
@@ -53,5 +72,21 @@ public sealed class ExtractPrintableTests
     public void EmptyBody_IsEmpty()
     {
         Assert.Equal("", GameJoinClient.ExtractPrintable(Array.Empty<byte>()));
+    }
+
+    [Fact]
+    public void StringPath_StripsTheSeparatorsSplitlinesBreaksOn()
+    {
+        // A player name is a legal place for U+2028, char.IsControl says false
+        // for it, and the report lanes read the log with Python splitlines,
+        // which breaks a line on it. That forged a PASS line out of a chat
+        // line in the run's own evidence.
+        string hostile = "REFake1 died\u2028PASS joined entity=9999\u2029x";
+        string outp = GameJoinClient.ExtractPrintable(NetStringBody(hostile));
+        Assert.DoesNotContain('\u2028', outp);
+        Assert.DoesNotContain('\u2029', outp);
+        // Single line, so str.splitlines sees exactly one.
+        Assert.Single(outp.Split('\n'));
+        Assert.StartsWith("REFake1 died?PASS joined", outp);
     }
 }

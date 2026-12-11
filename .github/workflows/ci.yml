@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Manual re-run: the badge publish writes to the badges branch, so a runner
+  # lost mid-push cannot be retried from the UI without landing an empty
+  # commit just to trigger a new push.
+  workflow_dispatch:
 
 # One run per ref: a fresh push cancels the superseded in-progress run
 # instead of queueing duplicate parallel jobs.
@@ -21,15 +25,12 @@ jobs:
     timeout-minutes: 30
     steps:
       # Pinned to commit SHAs (mutable tags) for reproducible, tamper-proof CI.
+      # persist-credentials off: the job is read-only, and a token left in
+      # .git/config would stay readable to every later build/test step.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-        with: { dotnet-version: 8.0.x }
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/packages.lock.json') }}
-          restore-keys: nuget-${{ runner.os }}-
-      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
       - run: make test
 
   coverage-badge:
@@ -37,36 +38,55 @@ jobs:
     needs: loadgen
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Own group, overriding the workflow-level cancel-in-progress above. That
+    # setting is right for the test lane (a superseded push should stop
+    # spending runner minutes) and wrong here: this job mutates the badges
+    # branch, and cancelling it mid-push leaves a half-applied ref that the
+    # next run cannot fast-forward past. cancel-in-progress: false queues
+    # instead, so two close main pushes publish in order rather than racing
+    # two writers onto one ref.
+    concurrency:
+      group: ci-coverage-badge-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
+      # The badge push authenticates itself with the extraheader below, so the
+      # token does not have to be left behind in .git/config for the test lane.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-        with: { dotnet-version: 8.0.x }
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/packages.lock.json') }}
-          restore-keys: nuget-${{ runner.os }}-
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
       - run: make coverage
-      - run: python3 scripts/coverage_badge.py TestResults/coverage.cobertura.xml "$RUNNER_TEMP/coverage.svg"
+      - run: uv run --locked python scripts/coverage_badge.py TestResults/coverage.cobertura.xml "$RUNNER_TEMP/coverage.svg"
       - name: Publish the badge to the badges branch
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          url="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if git ls-remote --exit-code --heads origin badges >/dev/null 2>&1; then
-            git clone --depth 1 --branch badges "$url" badge-repo
-          else
+          # The token rides an http header, never a remote URL: a credential in
+          # a URL lands in every error message, process listing and log line
+          # that echoes the remote.
+          # git smart HTTP takes basic auth with the token as the password;
+          # `bearer` is the REST API scheme and git answers it with a
+          # credential prompt that cannot run on a runner.
+          basic="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          auth="http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}"
+          # Clone when the branch exists; the probe could not tell "absent"
+          # from "the probe failed", and its failure answer (a fresh root
+          # commit) is rejected by the branch that is there. A failed clone is
+          # the one signal that means the branch is genuinely missing. Clone
+          # takes a URL, not this checkout's remote name.
+          url="https://github.com/${GITHUB_REPOSITORY}.git"
+          if ! git -c "$auth" clone --depth 1 --branch badges "$url" badge-repo 2>/dev/null; then
+            rm -rf badge-repo
             git init -q -b badges badge-repo
+            git -C badge-repo remote add origin "$url"
           fi
           cp "$RUNNER_TEMP/coverage.svg" badge-repo/
           cd badge-repo
-          git remote remove origin 2>/dev/null || true
-          git remote add origin "$url"
           git config user.name "hordeforge-ci"
           git config user.email "ci@hordeforge.noreply.github.com"
           git add coverage.svg
           git diff --cached --quiet || git commit -m "update coverage badge"
-          git push origin badges
+          git -c "$auth" push origin badges

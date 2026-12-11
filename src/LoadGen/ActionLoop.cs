@@ -12,8 +12,10 @@ public static class ActionLoop
     // real client instead of outrunning them.
     const float MaxRunSpeedMps = 6.0f;
 
-    /// <summary>Default per-life dynamite cap; selecting Demolition while the cap
-    /// is still this default auto-raises it to <see cref="DemolitionMaxDynamitePerLife"/>.</summary>
+    /// <summary>Default per-life dynamite cap. The Demolition auto-raise to
+    /// <see cref="DemolitionMaxDynamitePerLife"/> lives in the CLI (the
+    /// DynamiteCapFor local in Program.Join.cs), which is the only place that
+    /// knows whether the caller passed --max-dynamite explicitly.</summary>
     public const int DefaultMaxDynamitePerLife = 3;
 
     /// <summary>Raised dynamite cap for Demolition mode (terrain destruction load).</summary>
@@ -21,7 +23,8 @@ public static class ActionLoop
 
     public enum BotMode
     {
-        /// <summary>Walk one heading + occasional jumps until world death.</summary>
+        /// <summary>Walk, re-heading every 12-39 steps, plus occasional jumps
+        /// until world death.</summary>
         Wander = 0,
         /// <summary>Walk/jump/turn/crouch mix until world death (or client death if requested).</summary>
         Mixed = 1,
@@ -73,19 +76,10 @@ public static class ActionLoop
         Killed,
     }
 
-    public enum DeathCause
-    {
-        None = 0,
-        DrownFatal,
-        Suicide,
-        KilledExternal,
-        SuicideFallback,
-        WorldDeath,
-        ServerDisconnect,
-        TimeoutAlive,
-    }
-
-    /// <summary>Per-run action counters; loop control + ACTION_SUMMARY evidence.</summary>
+    /// <summary>Per-run action counters; loop control + ACTION_SUMMARY evidence.
+    /// Whether the bot died and why is not here: the session state owns that
+    /// pair, and a second copy reconciled one way at a time could disagree with
+    /// the value the reports read.</summary>
     sealed class Stats
     {
         public int Walks { get; set; }
@@ -102,8 +96,6 @@ public static class ActionLoop
         public int Drowns { get; set; }
         public int Suicides { get; set; }
         public int Killed { get; set; }
-        public bool Died { get; set; }
-        public DeathCause Cause { get; set; } = DeathCause.None;
     }
 
     public sealed class Options
@@ -119,7 +111,10 @@ public static class ActionLoop
         public int CohortSize { get; set; } = 1;
         /// <summary>Wall-clock cap for the action loop (0 = no extra cap beyond ShouldStop).</summary>
         public int MaxLifetimeMs { get; set; } = 0;
-        /// <summary>Dynamite cap per life (Demolition mode raises this).</summary>
+        /// <summary>Dynamite cap per life. The Demolition auto-raise to
+        /// <see cref="DemolitionMaxDynamitePerLife"/> is applied by the caller
+        /// (Program.Join.cs), not here, so a library caller that only sets
+        /// <see cref="Mode"/> to Demolition still gets this cap.</summary>
         public int MaxDynamitePerLife { get; set; } = DefaultMaxDynamitePerLife;
 
         /// <summary>Returns current LiteNetLib RTT in ms, or -1 when unknown.</summary>
@@ -131,6 +126,15 @@ public static class ActionLoop
         public Action<string>? Log { get; set; }
         /// <summary>Optional cohort bench clock; counts action iterations inside the window.</summary>
         public BenchClock? Bench { get; set; }
+        /// <summary>Simulation seam: milliseconds since <see cref="Run"/> began.
+        /// Defaults to a real stopwatch. A deterministic replay injects virtual
+        /// time so the lifetime cutoff and the reported elapsed value come out
+        /// the same on every run instead of depending on host speed.</summary>
+        public Func<long>? ElapsedMs { get; set; }
+        /// <summary>Simulation seam: the think-time wait. Defaults to
+        /// <see cref="Thread.Sleep(int)"/>; a deterministic replay advances
+        /// virtual time and returns immediately.</summary>
+        public Action<int>? Sleep { get; set; }
     }
 
     public static void Run(
@@ -149,11 +153,11 @@ public static class ActionLoop
         ResolveIds(sm, out ushort posId, out ushort relId, out ushort flagsId,
             out ushort dmgId, out ushort chatId, out ushort explosionId);
 
-        var rng = new Random(opt.Seed);
-        // Reseed the (thread-static) pace-jitter RNG deterministically per bot so
-        // runs are reproducible. opt.Seed already encodes ActionSeed + clientId +
-        // life, giving each bot a distinct but fixed think-time sequence.
-        _paceRng = new Random(opt.Seed ^ 0x5f3759df);
+        var rng = new Random(BotRng.Decorrelate(opt.Seed));
+        // The pace stream is a second, independent one for the same bot. opt.Seed
+        // already encodes ActionSeed + clientId + life, so the bot gets a fixed
+        // think-time sequence, decorrelated from the action stream above.
+        var paceRng = new Random(BotRng.Decorrelate(~opt.Seed));
         int entityId = sm.EntityId > 0 ? sm.EntityId : 1;
         float x = sm.PosX;
         float originX = sm.PosX;
@@ -168,9 +172,11 @@ public static class ActionLoop
         // Stay near spawn so telnet/AI zombies can reach the player (empty worlds have no POI attractors).
         float homeX = x;
         float homeZ = z;
-        // Wide leash so bots can walk into POIs/sleeper volumes (height-test had none).
-        // Traverse bots roam far to stream fresh chunks + tile entities continuously
-        // (the chunk-bandwidth + TileEntity.InstantiateFromRead churn bottleneck).
+        // Home leash. Traverse bots roam far to stream fresh chunks + tile
+        // entities continuously (the chunk-bandwidth + TileEntity.InstantiateFromRead
+        // churn bottleneck); every other mode stays near spawn so telnet/AI
+        // zombies can reach the player. For those modes the 45 m turn-home in the
+        // step loop binds first, so only Traverse ever sees this radius.
         float leashRadius = opt.Mode == BotMode.Traverse
             ? 20000f
             : 180f + (float)rng.NextDouble() * 120f;
@@ -183,10 +189,9 @@ public static class ActionLoop
 
         bool endless = opt.ActionCount <= 0;
         bool clientDeath = opt.Death != DeathMethod.None;
-        // Finite client-death runs keep a death window near the end; endless never self-kills.
-        int n = endless
-            ? int.MaxValue
-            : Math.Max(opt.ActionCount, opt.Mode == BotMode.Wander ? 24 : 12);
+        // --actions N is the live-step count verbatim; the wall-clock budget
+        // estimator and the workload scenarios are sized from the requested N.
+        int n = endless ? int.MaxValue : opt.ActionCount;
         int deathAt = clientDeath && !endless ? DeathAtStep(n) : int.MaxValue;
 
         int paceMs = opt.PaceMs >= 0 ? opt.PaceMs : opt.Mode switch
@@ -208,7 +213,11 @@ public static class ActionLoop
         // Per-life packages-sent delta: sm.PackagesSent is the session total, so
         // capture the entry value and report the difference in ACTION_SUMMARY.
         int sentBefore = sm.PackagesSent;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        Func<long> elapsedMs = opt.ElapsedMs ?? (() =>
+            (long)((System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1000.0
+                / System.Diagnostics.Stopwatch.Frequency));
+        Action<int> sleep = opt.Sleep ?? Thread.Sleep;
 
         log?.Invoke(
             $"ACTION start mode={opt.Mode} death={opt.Death} n={(endless ? "endless" : n.ToString())} " +
@@ -219,39 +228,29 @@ public static class ActionLoop
         {
             opt.Poll?.Invoke();
 
-            if (stats.Died || sm.Died)
-            {
-                SyncDeathFromState(sm, stats);
+            if (sm.Died)
                 break;
-            }
             if (opt.ShouldStop?.Invoke() == true)
             {
-                if (!stats.Died && sm.Died)
-                    SyncDeathFromState(sm, stats);
-                else if (!stats.Died && sm.Stage == JoinStage.Disconnected)
+                if (sm.Stage == JoinStage.Disconnected)
                 {
-                    stats.Died = sm.Died;
-                    if (string.IsNullOrEmpty(sm.DeathCause) || sm.DeathCause == "none")
-                    {
-                        sm.DeathCause = "server_disconnect";
-                        stats.Cause = DeathCause.ServerDisconnect;
-                    }
-                    else
-                        SyncDeathFromState(sm, stats);
-                    log?.Invoke($"ACTION stop: disconnect cause={sm.DeathCause}");
+                    if (sm.DeathCause == DeathCause.None)
+                        sm.DeathCause = DeathCause.ServerDisconnect;
+                    log?.Invoke(
+                        $"ACTION stop: disconnect cause={DeathCauseNames.Of(sm.DeathCause)}");
                 }
-                else if (!stats.Died)
-                    log?.Invoke($"ACTION stop: should_stop stage={sm.Stage} cause={sm.DeathCause}");
+                else
+                    log?.Invoke(
+                        $"ACTION stop: should_stop stage={sm.Stage} cause={DeathCauseNames.Of(sm.DeathCause)}");
                 break;
             }
-            if (opt.MaxLifetimeMs > 0 && sw.ElapsedMilliseconds >= opt.MaxLifetimeMs)
+            if (opt.MaxLifetimeMs > 0 && elapsedMs() >= opt.MaxLifetimeMs)
             {
-                if (!stats.Died && !sm.Died)
+                if (!sm.Died)
                 {
-                    stats.Cause = DeathCause.TimeoutAlive;
-                    sm.DeathCause = "timeout_alive";
+                    sm.DeathCause = DeathCause.TimeoutAlive;
                     log?.Invoke(
-                        $"ACTION timeout_alive after {sw.ElapsedMilliseconds}ms walks={stats.Walks} " +
+                        $"ACTION timeout_alive after {elapsedMs()}ms walks={stats.Walks} " +
                         $"pos=({x:0.#},{y:0.#},{z:0.#})");
                 }
                 break;
@@ -321,7 +320,7 @@ public static class ActionLoop
                             if (stats.Jumps <= 5 || stats.Jumps % 25 == 0)
                                 log?.Invoke($"ACTION jump#{stats.Jumps} entity={entityId} y={y:0.##}");
                         });
-                    Pace(paceMs, opt.Poll, opt.ShouldStop);
+                    Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                     y = surfaceY;
                     goto case ActionKind.Walk;
 
@@ -338,7 +337,7 @@ public static class ActionLoop
                             if (stats.Crouches <= 5 || stats.Crouches % 20 == 0)
                                 log?.Invoke($"ACTION crouch#{stats.Crouches} entity={entityId} on={crouching}");
                         });
-                    Pace(paceMs, opt.Poll, opt.ShouldStop);
+                    Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                     break;
 
                 case ActionKind.Aim:
@@ -354,7 +353,7 @@ public static class ActionLoop
                             if (stats.Aims <= 5 || stats.Aims % 20 == 0)
                                 log?.Invoke($"ACTION aim#{stats.Aims} entity={entityId} on={aiming}");
                         });
-                    Pace(paceMs, opt.Poll, opt.ShouldStop);
+                    Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                     break;
 
                 case ActionKind.BreakBlocks:
@@ -368,7 +367,7 @@ public static class ActionLoop
                             if (stats.BreakBlocks <= 3 || stats.BreakBlocks % 10 == 0)
                                 log?.Invoke($"ACTION break#{stats.BreakBlocks} entity={entityId}");
                         });
-                    Pace(paceMs, opt.Poll, opt.ShouldStop);
+                    Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                     break;
 
                 case ActionKind.Dynamite:
@@ -381,10 +380,11 @@ public static class ActionLoop
                         if (send(pkt))
                         {
                             stats.Dynamite++;
+                            sm.DynamiteActions++;
                             sm.PackagesSent++;
                             log?.Invoke($"ACTION dynamite#{stats.Dynamite} entity={entityId} target=({tx:0.#},{surfaceY:0.#},{tz:0.#}) fuse=4s");
                         }
-                        Pace(paceMs, opt.Poll, opt.ShouldStop);
+                        Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                         break;
                     }
 
@@ -401,7 +401,7 @@ public static class ActionLoop
                             log?.Invoke($"ACTION turn#{stats.Turns} entity={entityId} yaw={yaw:0.#}");
                         Move(send, sm, posId, relId, entityId, ref x, ref y, ref z, surfaceY,
                             0f, 0f, yaw, crouching, () => { });
-                        Pace(paceMs, opt.Poll, opt.ShouldStop);
+                        Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                         break;
                     }
 
@@ -418,14 +418,14 @@ public static class ActionLoop
                                 if (stats.Strafes <= 3 || stats.Strafes % 25 == 0)
                                     log?.Invoke($"ACTION strafe#{stats.Strafes} entity={entityId}");
                             });
-                        Pace(paceMs, opt.Poll, opt.ShouldStop);
+                        Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                         break;
                     }
 
                 case ActionKind.Look:
                     stats.Looks++;
                     sm.LookActions++;
-                    Pace(paceMs, opt.Poll, opt.ShouldStop);
+                    Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                     break;
 
                 case ActionKind.Chat:
@@ -441,7 +441,7 @@ public static class ActionLoop
                             sm.PackagesSent++;
                             log?.Invoke($"ACTION chat#{stats.Chats} entity={entityId} msg={msg}");
                         }
-                        Pace(paceMs, opt.Poll, opt.ShouldStop);
+                        Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                         break;
                     }
 
@@ -460,7 +460,7 @@ public static class ActionLoop
                             if (stats.Attacks <= 3 || stats.Attacks % 10 == 0)
                                 log?.Invoke($"ACTION attack#{stats.Attacks} entity={entityId}");
                         }
-                        Pace(paceMs, opt.Poll, opt.ShouldStop);
+                        Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                         break;
                     }
 
@@ -537,7 +537,7 @@ public static class ActionLoop
                                         $"ACTION walk#{stats.Walks} entity={entityId} " +
                                         $"-> ({x:0.##},{y:0.##},{z:0.##}) hdg={yaw:0.#}");
                             });
-                        Pace(paceMs, opt.Poll, opt.ShouldStop);
+                        Pace(paceMs, paceRng, opt.Poll, opt.ShouldStop, sleep);
                         break;
                     }
 
@@ -554,35 +554,15 @@ public static class ActionLoop
         }
 
         // Only client-forced death paths end with suicide fallback.
-        if (clientDeath && !stats.Died && !sm.Died && !endless)
+        if (clientDeath && !sm.Died && !endless)
             DoSuicide(send, sm, stats, dmgId, entityId, log, fallback: true);
-
-        if (!stats.Died && sm.Died)
-            SyncDeathFromState(sm, stats);
 
         log?.Invoke(
             $"ACTION_SUMMARY mode={opt.Mode} walks={stats.Walks} jumps={stats.Jumps} crouch={stats.Crouches} " +
             $"aim={stats.Aims} turn={stats.Turns} strafe={stats.Strafes} look={stats.Looks} chat={stats.Chats} " +
             $"break={stats.BreakBlocks} dynamite={stats.Dynamite} attack={stats.Attacks} drowns={stats.Drowns} suicides={stats.Suicides} " +
-            $"killed={stats.Killed} died={stats.Died} cause={stats.Cause} " +
-            $"deathCause={sm.DeathCause} elapsedMs={sw.ElapsedMilliseconds} sent={sm.PackagesSent - sentBefore}");
-    }
-
-    static void SyncDeathFromState(JoinStateMachine sm, Stats stats)
-    {
-        stats.Died = sm.Died || stats.Died;
-        if (stats.Cause != DeathCause.None) return;
-        stats.Cause = sm.DeathCause switch
-        {
-            "drown_fatal" => DeathCause.DrownFatal,
-            "suicide" => DeathCause.Suicide,
-            "suicide_fallback" => DeathCause.SuicideFallback,
-            "killed_external" => DeathCause.KilledExternal,
-            "world_death" => DeathCause.WorldDeath,
-            "server_disconnect" => DeathCause.ServerDisconnect,
-            "timeout_alive" => DeathCause.TimeoutAlive,
-            _ => sm.Died ? DeathCause.WorldDeath : DeathCause.None,
-        };
+            $"killed={stats.Killed} died={sm.Died} cause={DeathCauseNames.Of(sm.DeathCause)} " +
+            $"elapsedMs={elapsedMs()} sent={sm.PackagesSent - sentBefore}");
     }
 
     static void ResolveIds(
@@ -651,8 +631,6 @@ public static class ActionLoop
         DeathMethod m = pref == DeathMethod.Random
             ? (DeathMethod)rng.Next(1, 4) // Drown..Killed
             : pref;
-        if (m == DeathMethod.None)
-            return ActionKind.Walk;
         if (step > 0)
             m = (DeathMethod)(1 + (((int)m - 1 + step) % 3));
         return m switch
@@ -807,10 +785,8 @@ public static class ActionLoop
         if (send(fatal))
         {
             sm.PackagesSent++;
-            stats.Died = true;
             sm.Died = true;
-            stats.Cause = DeathCause.DrownFatal;
-            sm.DeathCause = "drown_fatal";
+            sm.DeathCause = DeathCause.DrownFatal;
             log?.Invoke($"ACTION drown_fatal entity={entityId}");
         }
     }
@@ -825,10 +801,8 @@ public static class ActionLoop
         stats.Suicides++;
         sm.SuicideActions++;
         sm.PackagesSent++;
-        stats.Died = true;
         sm.Died = true;
-        stats.Cause = fallback ? DeathCause.SuicideFallback : DeathCause.Suicide;
-        sm.DeathCause = fallback ? "suicide_fallback" : "suicide";
+        sm.DeathCause = fallback ? DeathCause.SuicideFallback : DeathCause.Suicide;
         log?.Invoke($"ACTION suicide entity={entityId} fallback={fallback}");
     }
 
@@ -842,14 +816,10 @@ public static class ActionLoop
         stats.Killed++;
         sm.KilledActions++;
         sm.PackagesSent++;
-        stats.Died = true;
         sm.Died = true;
-        stats.Cause = DeathCause.KilledExternal;
-        sm.DeathCause = "killed_external";
+        sm.DeathCause = DeathCause.KilledExternal;
         log?.Invoke($"ACTION killed entity={entityId}");
     }
-
-    [ThreadStatic] static Random? _paceRng;
 
     /// <summary>Step where a client-forced death lands: 80% into the planned
     /// steps, but never before step n-2 (for n >= 10 the n-2 bound wins, so
@@ -862,17 +832,17 @@ public static class ActionLoop
         Math.Max(plannedSteps - 2, (int)((long)plannedSteps * 4 / 5));
 
     /// <summary>Apply the ±20% think-time jitter. Saturates instead of wrapping:
-    /// a huge --pace-ms makes the double product exceed int range, and .NET's
-    /// out-of-range double→int cast yields int.MinValue - a negative pace that
-    /// would skip the sleep loop below and silently turn the most-paced bot into
-    /// an unpaced spammer.</summary>
+    /// a huge --pace-ms makes the double product exceed int range, so the product
+    /// is widened to long and only the final result is clamped - a wrapped
+    /// negative would skip the sleep loop below and silently turn the
+    /// most-paced bot into an unpaced spammer.</summary>
     internal static int JitteredPaceMs(int paceMs, Random rng)
     {
         long jittered = (long)(paceMs * (0.8 + rng.NextDouble() * 0.4));
         return (int)Math.Min(jittered, int.MaxValue);
     }
 
-    static void Pace(int paceMs, Action? poll, Func<bool>? shouldStop = null)
+    static void Pace(int paceMs, Random paceRng, Action? poll, Func<bool>? shouldStop, Action<int> sleep)
     {
         if (paceMs <= 0)
         {
@@ -881,14 +851,13 @@ public static class ActionLoop
         }
         // +/-20% think-time jitter so a cohort does not act in lockstep and
         // create synthetic synchronized load spikes (real players are async).
-        _paceRng ??= new Random(0x5f3759df);  // deterministic fallback if Run() did not seed
-        paceMs = JitteredPaceMs(paceMs, _paceRng);
+        paceMs = JitteredPaceMs(paceMs, paceRng);
         // Slice sleep so LiteNet keeps ticking on long-lived sessions.
         int left = paceMs;
         while (left > 0)
         {
             int slice = Math.Min(left, 20);
-            Thread.Sleep(slice);
+            sleep(slice);
             left -= slice;
             // Stop before polling: during process shutdown the caller must quit
             // within one slice instead of driving PollEvents/Send for the rest

@@ -78,4 +78,55 @@ public sealed class WorldDeathBusTests
         // consumable (a telnet glitch must not respawn an arbitrary bot).
         Assert.False(WorldDeathBus.TryConsumeKill(blank, out _));
     }
+
+    [Fact]
+    public void StaleKill_Rejected_AndConsumed()
+    {
+        // Virtual clock: the two-minute TTL is otherwise unreachable from a test.
+        long now = 1_000_000;
+        WorldDeathBus.MonotonicMs = () => now;
+        try
+        {
+            var name = UniqueName("stale");
+            WorldDeathBus.NotifyKilled(name);
+            now += WorldDeathBus.KillTtlMs;
+            Assert.False(WorldDeathBus.TryConsumeKill(name, out var at));
+            // Consumed either way: a rejected stale kill must not respawn on
+            // the next poll either.
+            Assert.Equal(1_000_000, at);
+            Assert.False(WorldDeathBus.TryConsumeKill(name, out _));
+
+            var fresh = UniqueName("fresh");
+            WorldDeathBus.NotifyKilled(fresh);
+            now += WorldDeathBus.KillTtlMs - 1;
+            Assert.True(WorldDeathBus.TryConsumeKill(fresh, out _));
+        }
+        finally { WorldDeathBus.ResetForTests(); }
+    }
+
+    [Fact]
+    public void ExpiredUnconsumedKill_IsEvictedByTheNextNotify()
+    {
+        // A kill the consumer never arrives for (the bot disconnected, or the
+        // kill landed between its polls and it left) has no path back: nothing
+        // but a later notify can take it out of the map.
+        long now = 5_000_000;
+        WorldDeathBus.MonotonicMs = () => now;
+        try
+        {
+            var abandoned = UniqueName("abandoned");
+            WorldDeathBus.NotifyKilled(abandoned);
+            now += WorldDeathBus.KillTtlMs;
+            var fresh = UniqueName("after-abandoned");
+            WorldDeathBus.NotifyKilled(fresh);
+
+            // Evicted, not merely rejected: a rejected-but-still-stored kill
+            // reads back its stamp, an evicted one reports no stamp at all.
+            Assert.False(WorldDeathBus.TryConsumeKill(abandoned, out var evictedAt));
+            Assert.Equal(0, evictedAt);
+            // The fresh kill next to it is untouched.
+            Assert.True(WorldDeathBus.TryConsumeKill(fresh, out _));
+        }
+        finally { WorldDeathBus.ResetForTests(); }
+    }
 }

@@ -14,14 +14,39 @@ WORLD_NAME="${RE_WORLD_NAME:-RWG}"
 GAME_NAME="${RE_GAME_NAME:-BotPoi_${WORLD_NAME}_${WORLD_GEN_SIZE}}"
 
 start=0
-[[ "${1:-}" == "--start" ]] && start=1
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --start) start=1; shift ;;
+    -h|--help)
+      sed -n '2,5p;7,8p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *) echo "ERROR: $0: unknown argument '$1' (see --help)" >&2; exit 2 ;;
+  esac
+done
 
-# Guard: an empty GAME_NAME would make the wipe glob "Saves/*/" and rm -rf every
-# world. Never allow that.
-if [[ -z "${GAME_NAME// }" ]]; then
-  echo "reset_world: refusing to run with empty GAME_NAME (would wipe all saves)" >&2
+# Guard: GAME_NAME is a caller-supplied path component that reaches the rm -rf
+# below, so "../../.." retargets the delete outside the saves tree, and an
+# empty name makes the glob "Saves/*/" and wipes every world. Game names are
+# letters, digits, dot, dash and underscore; anything else is a mistake, and
+# the leading-alnum requirement rejects "", "   " and a name of dots.
+if [[ ! "$GAME_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "reset_world: refusing to run with GAME_NAME='$GAME_NAME'" >&2
+  echo "  it reaches 'rm -rf \$USERDATA/Saves/*/\$GAME_NAME'; use a game name of" >&2
+  echo "  letters, digits, dot, dash and underscore" >&2
   exit 1
 fi
+
+# Overlap guard: this script stops the dedicated and wipes its save, so a reset
+# raced against a bench lap or a comparison destroys the world that run is
+# measuring, and both report numbers from a world neither measured. Same lock
+# file, tag and exit code as the boot, the cohort runner and runlock.py, keyed
+# on the LiteNet join port (ServerPort + 2) the runners default to.
+# shellcheck source=scripts/harness_lib.sh
+source "$ROOT/scripts/harness_lib.sh"
+JOIN_PORT="$(sed -n 's|.*name="ServerPort" value="\([0-9]*\)".*|\1|p' \
+  "$ROOT/scripts/serverconfig_loadgen.xml" | head -1)"
+acquire_run_lock "${RE_LOCK_HOST:-127.0.0.1}" "$(( ${JOIN_PORT:-26900} + 2 ))" 9 "world reset"
 
 # Stop any running dedicated server (comm is truncated to 15 chars).
 if pids=$(pgrep -x 7DaysToDieServe); then
@@ -48,5 +73,7 @@ echo "reset_world: wiped $wiped save(s); generated world kept for deterministic 
 
 if [[ "$start" == "1" ]]; then
   echo "reset_world: relaunching dedicated"
-  exec "$ROOT/scripts/start_dedicated_prefab.sh"
+  # The lock is already held here, and the boot takes the same one: the opt-out
+  # is the nested case, the same one the load profiles pass to their own lanes.
+  LOADGEN_ALLOW_OVERLAP=1 exec "$ROOT/scripts/start_dedicated_prefab.sh"
 fi

@@ -30,11 +30,24 @@ public sealed class MockGameServer : IDisposable
     readonly NetManager _net;
     readonly ConcurrentDictionary<int, Guid> _challenges = new();
     readonly ConcurrentDictionary<int, bool> _authed = new();
+    // Challenge values come from a seeded stream, not OS entropy: the mock is
+    // the join harness the self-test lane replays, and a fresh Guid per peer
+    // makes the wire bytes differ on every run of the same seed. The value is
+    // an echo nonce for a loopback test double, not a secret.
+    readonly Random _challengesRng;
+    readonly object _challengesRngLock = new();
+    readonly object _pollGate = new();
+    int _pollingNow;
+    int _maxConcurrentPolls;
     int _nextEntity = 100;
 
+    /// <summary>Challenge seed used when a caller passes none.</summary>
+    public const int DefaultSeed = 0x5f3759df;
+
     // Counters are bumped inside LiteNetLib event handlers, which run on
-    // whichever thread calls Poll(); increment them atomically so two pollers
-    // can never lose an update. Reads are plain (atomic) int loads.
+    // whichever thread calls Poll(). Poll() serializes those threads, but the
+    // properties are read from test threads while the poll loop runs, so the
+    // bumps stay atomic and the reads are plain (atomic) int loads.
     int _walkPackages;
     int _jumpPackages;
     int _drownPackages;
@@ -60,8 +73,9 @@ public sealed class MockGameServer : IDisposable
     public int ChallengesSent => _challengesSent;
     public int ChallengesOk => _challengesOk;
 
-    public MockGameServer()
+    public MockGameServer(int seed = DefaultSeed)
     {
+        _challengesRng = new Random(seed);
         _net = new NetManager(_listener)
         {
             AutoRecycle = true,
@@ -90,11 +104,31 @@ public sealed class MockGameServer : IDisposable
         Port = port > 0 ? port : _net.LocalPort;
     }
 
-    public void Poll() => _net.PollEvents();
+    /// <summary>One poll tick. Serialized: LiteNetLib's NetManager is
+    /// single-threaded by contract (PollEvents dequeues the shared incoming
+    /// queues and every handler mutates peer state), so two pollers inside it
+    /// concurrently corrupt those queues. Atomic counters below keep the
+    /// handler-side totals exact; they cannot repair the library.</summary>
+    public void Poll()
+    {
+        lock (_pollGate)
+        {
+            int now = Interlocked.Increment(ref _pollingNow);
+            if (now > _maxConcurrentPolls) _maxConcurrentPolls = now;
+            try { _net.PollEvents(); }
+            finally { Interlocked.Decrement(ref _pollingNow); }
+        }
+    }
+
+    /// <summary>Highest number of pollers ever inside <see cref="Poll"/> at
+    /// once. Must stay 1; above 1 the NetManager was driven from two threads.</summary>
+    internal int MaxConcurrentPolls => Volatile.Read(ref _maxConcurrentPolls);
 
     void OnPeerConnected(NetPeer peer)
     {
-        var challenge = Guid.NewGuid();
+        var bytes = new byte[16];
+        lock (_challengesRngLock) _challengesRng.NextBytes(bytes);
+        var challenge = new Guid(bytes);
         _challenges[peer.Id] = challenge;
         var buf = new byte[PackageCodec.ChallengeSize];
         buf[0] = PackageCodec.ChallengeChannelMarker;
@@ -181,11 +215,12 @@ public sealed class MockGameServer : IDisposable
             {
                 Interlocked.Increment(ref _lookPackages);
             }
-            else if (name == "NetPackageDamageEntity" && body.Length >= 8)
+            else if (name == "NetPackageDamageEntity" && body.Length >= 10)
             {
-                // entityId i32, src u8, typ u8, ...
-                byte src = body[4];
-                byte typ = body[5];
+                // entityId i32, packed flags u32, damageSource u8, damageType u8
+                // (V3.2.0 layout, unchanged in V3.4.0 b10, see PackageCodec.BuildDamageEntity).
+                byte src = body[8];
+                byte typ = body[9];
                 if (typ == PackageCodec.DamageTypeSuicide)
                     Interlocked.Increment(ref _suicidePackages);
                 else if (typ == PackageCodec.DamageTypeSuffocation)
@@ -198,9 +233,17 @@ public sealed class MockGameServer : IDisposable
 
     public void Dispose()
     {
+        // Under _pollGate, like Poll: NetManager is single-threaded by contract
+        // here, and every caller reaches this while a poll task may still be
+        // running (the teardown wait in SelfTest/SelfTestJoin is bounded and
+        // its result is not checked). Stopping beside an in-flight PollEvents
+        // frees the peer queues the poller is dequeuing.
         // Same guard as every other stop site: release must never mask the
         // caller's result (a throw inside using-dispose would overwrite rc).
-        try { _net.Stop(); }
-        catch (Exception) { }
+        lock (_pollGate)
+        {
+            try { _net.Stop(); }
+            catch (Exception) { }
+        }
     }
 }

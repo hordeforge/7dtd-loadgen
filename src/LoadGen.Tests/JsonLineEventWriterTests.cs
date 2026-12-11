@@ -33,9 +33,32 @@ public sealed class JsonLineEventWriterTests : IDisposable
 
         byte[] raw = File.ReadAllBytes(path);
         Assert.NotEqual(0xEF, raw[0]); // no BOM: parsers must see '{' first
+        // LF only, not Environment.NewLine: File.ReadAllLines splits on \r
+        // too, so the byte check is the only thing that catches a host
+        // newline leaking into evidence the report lanes diff.
+        Assert.DoesNotContain((byte)'\r', raw);
 
         string[] lines = ReadAllLines(path);
         Assert.Equal(new[] { "{\"type\":\"joined\"}", "{\"type\":\"state\"}" }, lines);
+    }
+
+    [Fact]
+    public void Flush_LandsBufferedLines_WithoutDispose()
+    {
+        // Write batches for the syscall; Flush is the explicit "make it on disk
+        // now" the run phases use, so a line written before it must be readable
+        // from the file while the sink is still open.
+        string path = Path.Combine(_dir, "flush.jsonl");
+        using (var sink = new JsonLineEventWriter(path))
+        {
+            sink.Write("{\"type\":\"joined\"}");
+            sink.Flush();
+            Assert.Equal(new[] { "{\"type\":\"joined\"}" }, ReadAllLines(path));
+
+            sink.Write("{\"type\":\"state\"}");
+            sink.Flush();
+            Assert.Equal(new[] { "{\"type\":\"joined\"}", "{\"type\":\"state\"}" }, ReadAllLines(path));
+        }
     }
 
     [Fact]

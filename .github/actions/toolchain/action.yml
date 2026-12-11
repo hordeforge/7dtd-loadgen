@@ -1,0 +1,48 @@
+name: Toolchain
+description: .NET 8 SDK, the NuGet package cache and uv, as every CI job needs them
+
+# One definition of the build toolchain. The ci jobs used to repeat the same
+# four steps, and a cache key edited in one job silently left the other
+# restoring a stale ~/.nuget/packages.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      with:
+        dotnet-version: 8.0.x
+    # The NuGet http cache holds the service index and per-package registration
+    # metadata restore consults before it can decide the global-packages
+    # folder is complete. At its default location it sits outside
+    # ~/.nuget/packages, so every run re-fetched it over the network even with
+    # a warm package cache. Point it at a path the cache step also restores,
+    # so the metadata travels with the packages. runner.temp keeps it out of
+    # the checkout (ruff walks the tree), and the mkdir keeps the path present
+    # on a cold run, where actions/cache validates paths before restoring.
+    - name: Place the NuGet http cache where the cache step reads it
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "NUGET_HTTP_CACHE_PATH=${{ runner.temp }}/nuget-http-cache" >> "$GITHUB_ENV"
+        mkdir -p "${{ runner.temp }}/nuget-http-cache"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.nuget/packages
+          ${{ runner.temp }}/nuget-http-cache
+        key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/packages.lock.json') }}
+        restore-keys: nuget-${{ runner.os }}-
+    - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+      with:
+        # The dev extras (pytest, ruff, ty) are re-downloaded per run
+        # otherwise; uv keys the cache on uv.lock, which is committed.
+        enable-cache: true
+    # The Makefile pins LC_ALL/TZ for its own recipes; the steps that run
+    # outside make (the coverage badge renderer) get the same pin here, so a
+    # runner-locale change cannot alter an output either.
+    - name: Pin locale and timezone
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "LC_ALL=C" >> "$GITHUB_ENV"
+        echo "TZ=UTC" >> "$GITHUB_ENV"

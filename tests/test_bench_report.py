@@ -165,3 +165,102 @@ def test_corrupt_run_meta_skips_scenario_not_whole_lap(tmp_path):
     assert "skipping unreadable" in r.stderr
     payload = json.loads((out / "bench-stock.json").read_text(encoding="utf-8"))
     assert set(payload["laps"]["lap1"]["scenarios"]) == {"join-fast"}
+
+
+def test_unreadable_stats_is_recorded_not_silently_substituted(tmp_path):
+    """stats.json is the authoritative join outcome. A corrupt one must be
+    flagged in the report and the JSON, not quietly replaced by run-meta's
+    older summary numbers."""
+    meta = {"scenario": "bench", "summary": {"pass": 16, "fail": 0},
+            "hostLoadStart": "1.0", "hostLoadEnd": "1.2",
+            "startUtc": "2026-08-22T10:00:00Z", "endUtc": "2026-08-22T10:01:00Z"}
+    _make_lap(tmp_path, "lap1", {"bench": dict(meta, bench={"actionsPerSec": 41.0})})
+    (tmp_path / "lap1" / "bench" / "stats.json").write_text('{"pass": 1', encoding="utf-8")
+    out = tmp_path / "out"
+    r = _run(tmp_path, out)
+    assert r.returncode == 0, r.stderr
+    assert "unreadable" in r.stderr
+    md = (out / "bench-stock.md").read_text(encoding="utf-8")
+    assert "stats.json unreadable for: lap1/bench" in md
+    payload = json.loads((out / "bench-stock.json").read_text(encoding="utf-8"))
+    assert payload["laps"]["lap1"]["scenarios"]["bench"]["statsUnreadable"] is True
+
+
+def test_wall_ends_before_it_starts_is_unmeasured_not_zero(tmp_path):
+    """A run whose endUtc precedes its startUtc (clock step, mis-stamped run)
+    has no wall. Clamping the negative span to 0 published '0.0 s' as a
+    measurement and turned the repeatability delta into a 100% OVER blamed on
+    host contention."""
+    meta = {"scenario": "bench", "summary": {"pass": 16, "fail": 0},
+            "hostLoadStart": "1.0", "hostLoadEnd": "1.2",
+            "startUtc": "2026-08-22T10:01:00Z", "endUtc": "2026-08-22T10:00:00Z",
+            "bench": {"actionsPerSec": 280.0}}
+    good = dict(meta, startUtc="2026-08-22T10:00:00Z", endUtc="2026-08-22T10:01:00Z")
+    _make_lap(tmp_path, "lap1", {"bench": good})
+    _make_lap(tmp_path, "lap2", {"bench": dict(meta)})
+    out = tmp_path / "out"
+    r = _run(tmp_path, out)
+    assert r.returncode == 0, r.stderr
+    md = (out / "bench-stock.md").read_text(encoding="utf-8")
+    assert "n/a (missing wall)" in md
+    payload = json.loads((out / "bench-stock.json").read_text(encoding="utf-8"))
+    assert payload["laps"]["lap2"]["scenarios"]["bench"]["wallS"] is None
+
+
+def test_zone_less_stamps_are_not_a_wall(tmp_path):
+    """A stamp carrying no offset names a wall time, not an instant.
+
+    Subtracting two of them yields a span in whatever zone the writer was in,
+    so the wall this publishes is the real one only on a host that happens to
+    sit at UTC: on Europe/Warsaw it is short by the offset, and an hour short
+    on the far side of a DST transition. bench_stock.sh writes both stamps
+    with `date -u`, so a zone-less pair is evidence from a writer that is not
+    this harness, and the honest reading is n/a.
+    """
+    base = {"scenario": "bench", "summary": {"pass": 16, "fail": 0},
+            "hostLoadStart": "1.0", "hostLoadEnd": "1.2",
+            "bench": {"actionsPerSec": 280.0}}
+    naive = dict(base, startUtc="2026-08-22T10:00:00", endUtc="2026-08-22T10:01:00")
+    # A DST fall-back pair. zdump -v -c 2026,2027 Europe/Warsaw: 2026-10-25
+    # 00:59:59 UT is 02:59:59 CEST and 01:00:00 UT is 02:00:00 CET, so local
+    # 02:00-02:59 happens twice. A zone-less 02:30 -> 02:45 is 15 s on the
+    # first pass and 75 s on the second: the same two stamps, an hour apart,
+    # and nothing in the evidence says which run it was.
+    dst = dict(base, startUtc="2026-10-25T02:30:00", endUtc="2026-10-25T02:45:00")
+    aware = dict(base, startUtc="2026-08-22T10:00:00Z", endUtc="2026-08-22T10:01:00Z")
+    mixed = dict(base, startUtc="2026-08-22T10:00:00", endUtc="2026-08-22T10:01:00Z")
+    # One lap per shape; the scenario name is the evidence dir, so each lap
+    # gets its own scenario key rather than overwriting one row.
+    _make_lap(tmp_path, "lap1", {"bench": aware})
+    _make_lap(tmp_path, "lap2", {"naive": naive})
+    _make_lap(tmp_path, "lap3", {"dst": dst})
+    _make_lap(tmp_path, "lap4", {"mixed": mixed})
+    out = tmp_path / "out"
+    r = _run(tmp_path, out)
+    assert r.returncode == 0, r.stderr
+    payload = json.loads((out / "bench-stock.json").read_text(encoding="utf-8"))
+    laps = payload["laps"]
+    assert laps["lap1"]["scenarios"]["bench"]["wallS"] == 60.0
+    for lap, scenario in (("lap2", "naive"), ("lap3", "dst"), ("lap4", "mixed")):
+        assert laps[lap]["scenarios"][scenario]["wallS"] is None, (
+            f"{scenario} stamps published a wall from stamps that carry no zone")
+
+
+def test_missing_join_counts_read_as_na_not_a_python_repr(tmp_path):
+    """A run-meta with no summary and no stats.json has no join counts.
+
+    Interpolating the coerced None straight into the table published
+    "None/None" as the cohort's pass/fail cell, next to a wall, an APM verdict
+    and a bench window that all read n/a when the capture had nothing to say.
+    A reader counting parsed table cells reads "None" as evidence that the
+    value was absent, not as an unreported measurement.
+    """
+    _make_lap(tmp_path, "lap1", {"bench": {"scenario": "bench",
+                                           "hostLoadStart": "1.0",
+                                           "hostLoadEnd": "1.2"}})
+    out = tmp_path / "out"
+    r = _run(tmp_path, out)
+    assert r.returncode == 0, r.stderr
+    md = (out / "bench-stock.md").read_text(encoding="utf-8")
+    assert "None" not in md, md
+    assert "| lap1 | bench | n/a |" in md, md

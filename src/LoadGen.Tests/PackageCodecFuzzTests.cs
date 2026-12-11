@@ -111,36 +111,41 @@ public sealed class PackageCodecFuzzTests
         typeof(FormatException),        // 7-bit string length prefix with too many bytes
         typeof(IOException),            // ReadString decoded a negative string length
         typeof(OverflowException),      // negative mapping count -> negative array size
-        typeof(InvalidDataException),   // bounded mapping count or malformed package body
+        typeof(InvalidDataException),   // bounded string/mapping count or malformed package body
     };
+
+    // Every body parser is held to the same allowlist. Narrower per-parser
+    // catch lists let a contracted InvalidDataException (a hostile string
+    // length prefix, say) escape to the outer assertion, which reported a
+    // correct rejection as a codec bug and turned this gate red at iteration 1.
+    static void InvokeParser(Action parse)
+    {
+        try { parse(); }
+        catch (Exception ex) when (AllowedParserExceptions.Contains(ex.GetType())) { }
+    }
 
     static void InvokeAllBodyParsers(byte[] body, int iter)
     {
-        try { _ = PackageCodec.ParsePackageIdsBody(body); }
-        catch (Exception ex) when (AllowedParserExceptions.Contains(ex.GetType())) { }
-
-        try { _ = PackageCodec.ParseLoginAnswerBody(body); }
-        catch (Exception ex) when (ex is EndOfStreamException or FormatException or IOException) { }
-
-        try { _ = PackageCodec.ParsePlayerDeniedBody(body); }
-        catch (Exception ex) when (ex is EndOfStreamException or FormatException or IOException) { }
-
-        try { _ = PackageCodec.ParseSpawnedBody(body); }
-        catch (Exception ex) when (ex is EndOfStreamException) { }
+        // LoginAnswer and PlayerDenied end in a ReadBoundedString field, so a
+        // hostile 7-bit length prefix is rejected with InvalidDataException when
+        // it outruns the body or MaxWireStringBytes, not with the truncation
+        // exceptions ReadString itself raises; the shared allowlist covers all
+        // four parsers.
+        InvokeParser(() => _ = PackageCodec.ParsePackageIdsBody(body));
+        InvokeParser(() => _ = PackageCodec.ParseLoginAnswerBody(body));
+        InvokeParser(() => _ = PackageCodec.ParsePlayerDeniedBody(body));
+        InvokeParser(() => _ = PackageCodec.ParseSpawnedBody(body));
 
         // Contracted sentinel path: bodies under the 30-byte minimum must
-        // return id 0, not throw. Longer bodies decode or throw EndOfStream
-        // on a truncated useQ=true tail (callers guard that branch).
+        // return id 0, not throw. Longer bodies decode or throw a contracted
+        // truncation exception on a truncated useQ=true tail (callers guard
+        // that branch).
         if (body.Length < 30)
             Assert.Equal((0, 0f, 0f, 0f, false), PackageCodec.ParsePosAndRotBody(body));
         else
-        {
-            try { _ = PackageCodec.ParsePosAndRotBody(body); }
-            catch (Exception ex) when (ex is EndOfStreamException) { }
-        }
+            InvokeParser(() => _ = PackageCodec.ParsePosAndRotBody(body));
 
-        try { _ = PackageCodec.ParseAliveFlagsBody(body); }
-        catch (Exception ex) when (ex is EndOfStreamException) { }
+        InvokeParser(() => _ = PackageCodec.ParseAliveFlagsBody(body));
 
         // Decompressor must answer a clean bool for any garbage buffer, never
         // throw, and hand back null exactly when it reports failure. Sampled
@@ -203,7 +208,7 @@ public sealed class PackageCodecFuzzTests
 
             var ex = Record.Exception(() => InvokeAllBodyParsers(data, iter));
             if (ex != null)
-                Assert.Fail($"{ex.GetType().Name}: {ex.Message} bytes={Convert.ToHexString(data)}");
+                Assert.Fail($"{ex.GetType().Name}: {ex.Message} bytes={Convert.ToHexString(data)}\n{ex.StackTrace}");
         }
     }
 
@@ -220,6 +225,49 @@ public sealed class PackageCodecFuzzTests
         BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(9), 14);
         BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(13), int.MaxValue);
         var ex = Record.Exception(() => PackageCodec.ParsePackageIdsBody(body));
+        Assert.IsType<InvalidDataException>(ex);
+    }
+
+    [Theory]
+    // 5th length group at or above 0x08 sets the int sign bit. A negative
+    // length must be rejected as a contracted InvalidDataException before it
+    // reaches ReadBytes, which would raise ArgumentOutOfRangeException.
+    [InlineData(0x08)]
+    [InlineData(0x0F)]
+    [InlineData(0x7F)]
+    public void BoundedString_NegativeLengthPrefix_ThrowsInvalidData(byte topGroup)
+    {
+        // allowed:i32(true) then a 5-group 7-bit length whose top group
+        // carries the sign bit: 0x80 (continue) x4 then the top group.
+        var body = new byte[] { 1, 0x80, 0x80, 0x80, 0x80, topGroup };
+        var ex = Record.Exception(() => PackageCodec.ParseLoginAnswerBody(body));
+        Assert.IsType<InvalidDataException>(ex);
+    }
+
+    [Fact]
+    public void BoundedString_PrefixWithSignBitSet_IsRejected()
+    {
+        // 7-bit groups 0x80 0x80 0x80 0x80 0x08 encode 0x80000000. Inside an
+        // int accumulator that reads back negative, which slipped past the
+        // "length exceeds available bytes" guard and reached ReadBytes as an
+        // ArgumentOutOfRangeException. The prefix is legal, the length is not.
+        byte[] body = { 1, 0x80, 0x80, 0x80, 0x80, 0x08 };
+        var ex = Record.Exception(() => PackageCodec.ParseLoginAnswerBody(body));
+        Assert.IsType<InvalidDataException>(ex);
+    }
+
+    [Fact]
+    public void ParseLoginAnswer_SignBitLengthPrefix_IsRejectedNotPassedToReadBytes()
+    {
+        // A five-group prefix whose top group is above 0x07 sets the sign bit.
+        // The bound test then passed the negative length to ReadBytes, which
+        // threw ArgumentOutOfRangeException out of the parser.
+        var body = new byte[6];
+        body[0] = 1;                                  // allowed
+        body[1] = 0xFF; body[2] = 0xFF;               // groups 0..1
+        body[3] = 0xFF; body[4] = 0xFF;               // groups 2..3
+        body[5] = 0x7F;                               // top group: 0x7F << 28
+        var ex = Record.Exception(() => PackageCodec.ParseLoginAnswerBody(body));
         Assert.IsType<InvalidDataException>(ex);
     }
 

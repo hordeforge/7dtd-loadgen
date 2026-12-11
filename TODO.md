@@ -27,7 +27,7 @@ demand and honest client outcomes, not emulation of the complete game client.
 - [x] RealEarth P0/P1 offline scenarios (`re-p0-p1-offline-gate`, `re-p1-inject-selftest-manifest`)
 - [x] Add a checked-in run-manifest format containing server build, world/seed,
   bot count, concurrency, action seed, duration, and telnet pressure settings.
-  (Implemented: --run-manifest 7dtd.loadgen.run.v1, Program.cs.)
+  (Implemented: --run-manifest 7dtd.loadgen.run.v1, Program.Join.cs.)
 - [x] Add structured per-client and cohort JSON output alongside human-readable
   logs. (Implemented: --stats-json with cohort + per-client + ping stats.)
 - [x] Cover CLI argument validation, timeout, cancellation, and minimum-pass-rate
@@ -58,9 +58,9 @@ demand and honest client outcomes, not emulation of the complete game client.
 ## Workload quality
 
 - [x] Add named workload profiles for probe, join burst, steady wander,
-  death/respawn soak, and mixed actions. (Implemented: `--profile`
-  probe|join-burst|steady-wander|death-soak|mixed, presets before arg loop,
-  documented in README 2026-08-10.)
+  death/respawn soak, and mixed actions. (Implemented 2026-08-10; the current
+  `--profile` list, including `bench` added 2026-08-22, is the canonical copy
+  in the residual table below.)
 - [x] Add deterministic ramp-up and ramp-down controls to avoid accidental
   connection spikes. (Ramp-up: `--ramp-ms` linear stagger, validated
   2026-08-10. Ramp-down: per-bot graceful `DisconnectAll` at each session end
@@ -95,9 +95,10 @@ demand and honest client outcomes, not emulation of the complete game client.
   naming which, with --no-spawn-zombies/--no-kill-fallback guidance.)
 - [x] Add graceful shutdown handling that stops telnet pressure and writes a
   final cohort summary. (Normal completion: spawnCts.Cancel + spawn/horde
-  task join before the summary + gate return, Program.cs; Ctrl-C/ProcessExit:
-  DisconnectAllActive frees player slots; the final summary is only written on
-  normal completion - Ctrl-C is an emergency stop, not a measurement end.)
+  task join before the summary + gate return, Program.Join.cs;
+  Ctrl-C/ProcessExit: DisconnectAllActive frees player slots; the final summary
+  is only written on normal completion - Ctrl-C is an emergency stop, not a
+  measurement end.)
 - [x] Document host resource limits and safe scaling guidance for large cohorts.
   (2026-08-10: README "Host resource limits and scaling" - thread stack,
   loopback /8, server caps, measurement hygiene.)
@@ -113,9 +114,9 @@ demand and honest client outcomes, not emulation of the complete game client.
   throttle + 127.x binds, empty-world AI spawn points, RWG warm-up.)
 - [x] Run `make selftest` and `make test` on a clean .NET 8 environment before a
   release. (CI: .github/workflows/ci.yml runs make test on ubuntu-latest with
-  dotnet 8.0.x + uv - includes build, self-test-join, 24 C# unit tests, pytest
-  golden-wire. unittest target added 2026-08-10; selftest folded into make test
-  2026-08-11.)
+  dotnet 8.0.x + uv - includes lint (shellcheck, ruff, ty), build,
+  self-test-join, the C# unit suite and the pytest gates. unittest target added
+  2026-08-10; selftest folded into make test 2026-08-11.)
 
 ## Done criteria
 
@@ -131,17 +132,18 @@ record, and documentation of any protocol-version restriction.
 - R63: loadgen Traverse mode (BotMode.Traverse=9) - straight-line roam, exempt from the 45m origin leash + 20km outer leash, relies on GroundAdopted for Y. Built+selftest PASS.
 - R63 FINDING: Traverse steady chunk stream = 1.78 MB/s, IDENTICAL to wander (1.76). Bots stay ~70m from spawn with Y pinned at 72.0 despite 95% walk actions => 7DTD SERVER-SIDE MOVEMENT VALIDATION clamps client position updates exceeding walk-speed, so LiteNetLib bots cannot escape the spawn area. Steady chunk bandwidth does NOT scale with movement mode (reinforces R56: chunk streaming is a join-time burst, not a steady lag driver). To make bots truly roam, movement must respect server speed validation (small deltas at realistic walk speed) - deeper protocol work, deferred. Traverse leash removal is correct; caveat documented.
 
-## Residual (V3.1.0, 2026-08-03)
+## Residual (target V3.4.0 b10, reviewed 2026-11-05)
 
 | Residual | Status | Notes |
 |---|---|---|
-| GameVersion pin `(1,3,10,14)` / display V 3.1.0 | **done** | PackageCodec + dual PackageIds fixtures 3.0.1+3.1.0 |
-| Golden-wire PackageIds head | **done** | maps=189 live capture; tests 12/12 historical |
+| GameVersion pin `(1,3,40,10)` / display V 3.4.0 | **done** | PackageCodec (`Constants..cctor` on b10 builds that tuple); dual PackageIds head fixtures are the historical 3.0.1 (b4) and 3.1.0 (b14) captures, so the head fixtures do not cover the current pin |
+| Golden-wire PackageIds head | **partial** | maps=189 asserted, but only for the 3.0.1/3.1.0 heads; no V3.4.0 (b10) head captured. `StockWireIds` carries the measured 190-id V3.4.0 table (live join 2026-11-05) and `--golden-wire` cross-checks it against the body builders |
+| V3.4.0 b10 live join | **done** | 2026-11-05 against `~/.cache/zdtd-scratch/sdtd_v340`: `PackageIdsReceived ver=V 3.4.0 (1.3.40.10) maps=190`, `LoginAnswered allowed=True`, 4-bot 45 s cohort passRate 100 %. Two conditions recorded in README "Verified game builds": the server needs `Local` in `serverplatforms`, and the client needs the game's bundled LiteNetLib (`GAME_DIR` build), since the NuGet fallback fails with ConnectionFailed |
 | Early join "still initializing" kick | **ops** | Wait for world ready; not version mismatch |
 | Login deny reason 14 on some soaks | **open if repro** | Earlier misread; re-verify if full bot soaks fail after ready |
 | H500 / expanded-world live validate | open | Next checkbox above |
 | EAC/encrypted servers | unsupported | Documented non-goal unless scoped |
-| Named workload profiles in-repo | partial | Canonical profiles live under `7dtd-server-apm/plans/` |
+| Named workload profiles in-repo | **done** | `--profile probe\|join-burst\|steady-wander\|death-soak\|mixed\|bench` in `Program.Join.cs`; the per-tier scenario profiles are a separate thing and live under `7dtd-server-apm/plans/` |
 
 ## SUT comparison harness (2026-08-12)
 

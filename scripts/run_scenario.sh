@@ -8,6 +8,8 @@
 #   ./scripts/run_scenario.sh --list
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/python_env.sh
+source "$ROOT/scripts/python_env.sh"
 SCENARIO_FILE="${LOADGEN_SCENARIO_FILE:-$ROOT/scripts/scenarios/realearth.json}"
 START_SERVER=0
 LIST=0
@@ -17,7 +19,9 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --list|-l) LIST=1; shift ;;
     --start-server) START_SERVER=1; shift ;;
-    --file) SCENARIO_FILE="$2"; shift 2 ;;
+    --file)
+      [[ $# -ge 2 ]] || { echo "ERROR: --file needs a path" >&2; exit 2; }
+      SCENARIO_FILE="$2"; shift 2 ;;
     -h|--help)
       echo "Usage: $0 [--list] [--start-server] [--file path.json] <scenario-id>"
       exit 0
@@ -32,7 +36,8 @@ if [[ ! -f "$SCENARIO_FILE" ]]; then
 fi
 
 if [[ "$LIST" == "1" ]]; then
-  exec python3 "$ROOT/scripts/scenario_env.py" --list "$SCENARIO_FILE"
+  run_python "$ROOT/scripts/scenario_env.py" --list "$SCENARIO_FILE"
+  exit 0
 fi
 
 if [[ -z "$ID" ]]; then
@@ -44,7 +49,7 @@ fi
 # Read as KEY=VALUE data, never eval'd: a scenario value reaches the environment
 # without ever being parsed as shell, so no quoting in the generator stands
 # between a catalog entry and command execution here.
-scenario_exports="$(python3 "$ROOT/scripts/scenario_env.py" export "$SCENARIO_FILE" "$ID")" || exit 1
+scenario_exports="$(run_python "$ROOT/scripts/scenario_env.py" export "$SCENARIO_FILE" "$ID")" || exit 1
 while IFS='=' read -r key value; do
   [[ -n "$key" ]] && export "$key=$value"
 done <<< "$scenario_exports"
@@ -62,9 +67,17 @@ if [[ -n "${LOADGEN_SERVER_SCRIPT:-}" && "$START_SERVER" == "1" ]]; then
   # port and /dev/tcp is TCP-only, so probing it can never succeed. The telnet
   # admin port is a real TCP listener that comes up once the server is ready.
   READY_PORT="${LOADGEN_TELNET_PORT:-8081}"
+  # A scenario value reaches the environment as data; keep it data here too.
+  # bash -c with the host and port spliced into the command string would run
+  # whatever a scenario file puts in "host" (--file takes any path), so the
+  # probe opens the socket with a redirect in this shell instead of a command.
+  if [[ ! "$READY_PORT" =~ ^[0-9]{1,5}$ ]] || ((10#$READY_PORT > 65535)); then
+    echo "ERROR: LOADGEN_TELNET_PORT must be an integer 0..65535 (got '$READY_PORT')" >&2
+    exit 2
+  fi
   server_ready=0
   for _ in $(seq 1 90); do
-    if bash -c "echo >/dev/tcp/${LOADGEN_HOST}/${READY_PORT}" 2>/dev/null; then
+    if ( exec 3<>"/dev/tcp/${LOADGEN_HOST}/${READY_PORT}" ) 2>/dev/null; then
       echo "telnet port ${READY_PORT} open"
       server_ready=1
       break
@@ -104,12 +117,10 @@ if [[ "${LOADGEN_MODE}" == "self-test-join" ]]; then
   if [[ -n "${LOADGEN_SCENARIO_ID:-}" ]]; then
     SCEN_ARGS+=(--scenario-id "$LOADGEN_SCENARIO_ID")
   fi
-  if [[ -x "$EXE" ]]; then
-    "$EXE" --self-test-join --actions "$ACTIONS" --seed "$SEED" "${SCEN_ARGS[@]}" "${MANIFEST_ARGS[@]}"
-  else
-    dotnet exec "$ROOT/src/LoadGen/bin/Release/net8.0/7dtd-loadgen.dll" \
-      --self-test-join --actions "$ACTIONS" --seed "$SEED" "${SCEN_ARGS[@]}" "${MANIFEST_ARGS[@]}"
-  fi
+  # No dotnet-exec fallback: the make build above either produced the apphost
+  # or exited non-zero under set -e, and make selftest invokes the same path
+  # with no fallback either.
+  "$EXE" --self-test-join --actions "$ACTIONS" --seed "$SEED" "${SCEN_ARGS[@]}" "${MANIFEST_ARGS[@]}"
   exit $?
 fi
 

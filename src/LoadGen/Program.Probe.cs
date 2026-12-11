@@ -23,19 +23,40 @@ public static partial class Program
         {
             if (args[i] == "--host" && i + 1 < args.Length) host = args[++i];
             else if (args[i] == "--port" && i + 1 < args.Length) port = int.Parse(args[++i]);
-            else if (args[i] == "--key") return SecretFlagRemoved(args[i], "LOADGEN_KEY");
-            else if (args[i] == "--timeout" && i + 1 < args.Length) timeoutMs = int.Parse(args[++i]);
+            else if (args[i] == "--timeout" && i + 1 < args.Length)
+            {
+                if (!TryParseTimeoutMs(args[++i], out int parsed))
+                    return InvalidArg("--timeout", args[i],
+                        $"a positive millisecond value up to {MaxTimeoutMs} (~24.9 days)");
+                timeoutMs = parsed;
+            }
             else if (args[i] == "--log" && i + 1 < args.Length) logPath = args[++i];
-            else if (args[i] == "--id" && i + 1 < args.Length) clientId = int.Parse(args[++i]);
+            else if (args[i] == "--id" && i + 1 < args.Length)
+            {
+                if (!TryParseClientId(args[++i], out int parsedId))
+                    return InvalidArg("--id", args[i], $"an integer 0..{MaxClientId}");
+                clientId = parsedId;
+            }
             else if (args[i] == "--count" && i + 1 < args.Length) count = int.Parse(args[++i]);
             else if (args[i] == "--concurrency" && i + 1 < args.Length) concurrency = int.Parse(args[++i]);
-            else if (args[i] == "--min-pass-rate" && i + 1 < args.Length) minPassRate = double.Parse(args[++i]);
-            // Clamp like the join parser: the ramp delay cast must not overflow.
-            else if (args[i] == "--ramp-ms" && i + 1 < args.Length) rampMs = Math.Clamp(int.Parse(args[++i]), 0, 3_600_000);
+            else if (args[i] == "--min-pass-rate" && i + 1 < args.Length)
+            {
+                if (!TryParseMinPassRate(args[++i], out double rate))
+                    return InvalidArg("--min-pass-rate", args[i], "a fraction between 0 and 1");
+                minPassRate = rate;
+            }
+            else if (args[i] == "--ramp-ms" && i + 1 < args.Length)
+            {
+                if (!TryParseRampMs(args[++i], out int parsedRamp))
+                    return InvalidArg("--ramp-ms", args[i],
+                        $"an integer 0..{MaxRampMs} (per-bot join stagger)");
+                rampMs = parsedRamp;
+            }
             else if (args[i] == "--quiet") quiet = true;
         }
 
-        if (count < 1) count = 1;
+        if (!IsValidCount(count))
+            return InvalidArg("--count", count.ToString(), "an integer 1 or more (probes in the cohort)");
         if (!IsValidPort(port))
             return InvalidArg("--port", port.ToString(), "an integer 1..65535");
         if (!IsValidMinPassRate(minPassRate))
@@ -47,30 +68,32 @@ public static partial class Program
             Action<string>? log = quiet ? null : Console.WriteLine;
             var result = LiteNetProbe.Run(host, port, key, timeoutMs, clientId, log);
             if (!string.IsNullOrEmpty(logPath))
-                WriteArtifact("log", logPath, () => File.WriteAllLines(logPath, result.Lines));
+                RunReport.WriteArtifact("log", logPath, () => RunReport.WriteLines(logPath, result.Lines));
             if (!result.Pass)
-            {
-                Console.WriteLine($"[{DateTime.UtcNow:O}] [fake#{clientId}] FAIL: no LiteNetLib protocol progress");
-                return 1;
-            }
-            Console.WriteLine($"[{DateTime.UtcNow:O}] [fake#{clientId}] PASS: protocol progress beyond socket open");
-            return 0;
+                Console.Error.WriteLine(RunReport.Event("ERROR", $"[fake#{clientId}] FAIL: no LiteNetLib protocol progress"));
+            else
+                Console.WriteLine(RunReport.Event("INFO", $"[fake#{clientId}] PASS: protocol progress beyond socket open"));
+            // Same gate as the multi-client lane: a 0 bar passes a failed probe.
+            if (Program.JoinGatePass(result.Pass ? 1 : 0, 1, minPassRate))
+                return 0;
+            Console.Error.WriteLine($"FAIL: passRate={ArtifactFormat.Percent(result.Pass ? 1.0 : 0.0)} < minPassRate={ArtifactFormat.Percent(minPassRate)}");
+            return 1;
         }
 
         concurrency = LoadRunner.ResolveConcurrency(concurrency, count);
-        Console.WriteLine(
-            $"[{DateTime.UtcNow:O}] LOAD start host={host} port={port} count={count} " +
-            $"concurrency={concurrency} timeoutMs={timeoutMs} minPassRate={minPassRate:P0}");
+        Console.WriteLine(RunReport.Event("INFO",
+            $"LOAD start host={host} port={port} count={count} " +
+            $"concurrency={concurrency} timeoutMs={timeoutMs} minPassRate={ArtifactFormat.Percent0(minPassRate)}"));
         var summary = LoadRunner.Run(host, port, key, timeoutMs, count, concurrency, rampMs, quiet, idBase: clientId);
         if (!string.IsNullOrEmpty(logPath))
-            WriteArtifact("log", logPath, () => File.WriteAllText(logPath, summary.ToReport()));
+            RunReport.WriteArtifact("log", logPath, () => RunReport.WriteLines(logPath, summary.ToReportLines()));
         Console.WriteLine(summary.ToReport());
         if (!Program.JoinGatePass(summary.Pass, summary.Total, minPassRate))
         {
-            Console.WriteLine($"FAIL: passRate={summary.PassRate:P2} < minPassRate={minPassRate:P2}");
+            Console.Error.WriteLine($"FAIL: passRate={ArtifactFormat.Percent(summary.PassRate)} < minPassRate={ArtifactFormat.Percent(minPassRate)}");
             return 1;
         }
-        Console.WriteLine($"PASS: load {summary.Total} clients passRate={summary.PassRate:P2}");
+        Console.WriteLine($"PASS: load {summary.Total} clients passRate={ArtifactFormat.Percent(summary.PassRate)}");
         return 0;
     }
 }

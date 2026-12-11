@@ -3,7 +3,7 @@
 # hold in the foreground. The compare orchestrator backgrounds this, waits for
 # the ready line, runs the client, then kills via dedicated.pid.
 #
-#   env: RE_SUT_PORT (LiteNet data port; bots join PORT+2)
+#   env: RE_SUT_PORT (server port; bots join PORT+2)
 #        RE_SUT_ADMIN_PORT (stock-shaped telnet console; 0 = off, default 8082)
 #        RE_SUT_WORLD      (fresh world dir, created here)
 #        RE_SUT_WORLD_NAME (Navezgane | RWG | ... default Navezgane)
@@ -17,6 +17,18 @@
 # stock-shaped telnet console for gettime/listents/listplayers snapshots).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Answered before the world dir is validated, wiped and rebuilt: everything
+# this script is configured by arrives through the RE_SUT_* environment, so
+# argv has no meaning beyond this question.
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,4p;6,13p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+  "") ;;
+  *) echo "ERROR: $0 takes no arguments, got '$1' (see --help)" >&2; exit 2 ;;
+esac
 ZIG="${ZIG:-zig}"
 ZDTD_ROOT="${ZDTD_ROOT:-$ROOT/../zdtd-server}"
 PORT="${RE_SUT_PORT:-27120}"
@@ -27,6 +39,16 @@ GAME_DIR="${RE_SUT_GAME_DIR:-$HOME/.local/share/Steam/steamapps/common/7 Days to
 SERVERCONFIG="${RE_SUT_SERVERCONFIG:-}"
 LOGFILE="${RE_SUT_LOGFILE:-$WORLD/server.log}"
 
+# Validate before anything is built or removed. The world dir is wiped below
+# and RE_SUT_WORLD is caller-supplied, so a mistyped or empty value would
+# rm -rf whatever it names. Require at least two path components below the
+# root (the compare harness passes <run_dir>/world).
+slashes="${WORLD//[^\/]/}"
+if [[ -z "${WORLD// }" ]] || (( ${#slashes} < 2 )); then
+  echo "ERROR: refusing to wipe '$WORLD'; RE_SUT_WORLD must name a dedicated" >&2
+  echo "       world dir at least two levels deep, e.g. /path/to/run/world" >&2
+  exit 2
+fi
 if ! command -v "$ZIG" >/dev/null 2>&1; then
   echo "sut_zdtd: missing Zig compiler '$ZIG'" >&2
   exit 127

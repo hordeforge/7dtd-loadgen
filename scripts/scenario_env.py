@@ -2,7 +2,8 @@
 """Scenario registry helpers for run_scenario.sh (realearth.json catalog).
 
 Subcommands:
-  --list [FILE]          print one "<id> <title>" line per scenario
+  --list [FILE]          print one "<id padded to 28> <title>" line per
+                         scenario, with " [ci]" / " [optional]" markers
   export FILE ID         print one KEY=VALUE line per env var for the scenario
 
 The export format is data, not shell source: the caller reads it line by line
@@ -17,12 +18,31 @@ source. Unknown scenarios exit non-zero with a message on stderr.
 
 from __future__ import annotations
 
+import io
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# One host rule for the repo: this catalog's host and the LOADGEN_HOST the
+# profiles read must not drift into disagreeing about what a host is.
+from loadgen_config import HOST_RE
+
+# Locale-independent text boundary. Titles and env values come from a UTF-8
+# JSON catalog, but a C-locale runner (CI container, POSIX shell) gives stdout
+# an ASCII codec and print() raises UnicodeEncodeError instead of printing the
+# line. Name the encoding rather than inheriting the caller's.
+if isinstance(sys.stdout, io.TextIOWrapper):
+    sys.stdout.reconfigure(encoding="utf-8")
+if isinstance(sys.stderr, io.TextIOWrapper):
+    sys.stderr.reconfigure(encoding="utf-8")
+
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# The server script is run as `bash $ROOT/scripts/<value>`: a bare .sh filename
+# in that directory, nothing that can climb out of it.
+SERVER_SCRIPT_RE = re.compile(r"^[A-Za-z0-9._-]+\.sh$")
 
 
 def load(path: str) -> dict:
@@ -45,9 +65,26 @@ def export_scenario(doc: dict, scenario_id: str) -> int:
     defs = doc.get("defaults", {})
     client = sc.get("client") or {}
     server = sc.get("server")
+    # The catalog names the variable that carries the admin telnet credential.
+    # It is never printed here (the export is data the reader turns into the
+    # environment), but an unset one means the client falls back to its own
+    # default, so say so instead of letting the console login fail later.
+    pw_env = defs.get("telnetPasswordEnv")
+    if pw_env:
+        if not ENV_KEY_RE.match(str(pw_env)):
+            print(f"ERROR: scenario {scenario_id}: refusing telnetPasswordEnv {pw_env!r} "
+                  "(not a POSIX env identifier)", file=sys.stderr)
+            return 1
+        if not os.environ.get(str(pw_env)):
+            print(f"WARN: {pw_env} is unset; the client uses its own telnet default",
+                  file=sys.stderr)
     mode = client.get("mode", "probe")
     port = int(client.get("port", defs.get("port", 26902)))  # bot data port = ServerPort+2
-    host = client.get("host", defs.get("host", "127.0.0.1"))
+    host = str(client.get("host", defs.get("host", "127.0.0.1")))
+    if not HOST_RE.match(host):
+        print(f"ERROR: scenario {scenario_id}: refusing host {host!r} "
+              "(not a bare host name or IP literal)", file=sys.stderr)
+        return 1
 
     out: list[tuple[str, str]] = [
         ("LOADGEN_SCENARIO_ID", sc["id"]),
@@ -66,7 +103,7 @@ def export_scenario(doc: dict, scenario_id: str) -> int:
         out.append(("LOADGEN_BOT_MODE", client["botMode"]))
     if client.get("death"):
         out.append(("LOADGEN_DEATH", client["death"]))
-    if client.get("rampMs"):
+    if client.get("rampMs") is not None:
         out.append(("LOADGEN_RAMP_MS", str(int(client["rampMs"]))))
     if client.get("maxDynamite") is not None:
         out.append(("LOADGEN_MAX_DYNAMITE", str(int(client["maxDynamite"]))))
@@ -76,16 +113,17 @@ def export_scenario(doc: dict, scenario_id: str) -> int:
         out.append(("LOADGEN_SEED", str(int(client["seed"]))))
     if client.get("writeRunManifest"):
         out.append(("LOADGEN_WRITE_RUN_MANIFEST", "1"))
-    if sc.get("priority"):
-        out.append(("LOADGEN_PRIORITY", str(sc["priority"])))
     if server:
-        out.append(("LOADGEN_SERVER_SCRIPT", server.get("script", "")))
+        server_script = str(server.get("script", ""))
+        if not SERVER_SCRIPT_RE.match(server_script):
+            print(f"ERROR: scenario {scenario_id}: refusing server script {server_script!r} "
+                  "(must be a bare *.sh name in scripts/)", file=sys.stderr)
+            return 1
+        out.append(("LOADGEN_SERVER_SCRIPT", server_script))
         for k, v in (server.get("env") or {}).items():
             out.append((k, str(v)))
     else:
         out.append(("LOADGEN_SERVER_SCRIPT", ""))
-    out.append(("LOADGEN_SCENARIO_CI", "1" if sc.get("ci") else "0"))
-    out.append(("LOADGEN_SCENARIO_OPTIONAL", "1" if sc.get("optional") else "0"))
 
     lines = []
     for key, value in out:
@@ -104,7 +142,11 @@ def export_scenario(doc: dict, scenario_id: str) -> int:
 
 def main() -> int:
     args = sys.argv[1:]
+    if any(a in ("-h", "--help") for a in args):
+        print((__doc__ or "").strip())
+        return 0
     if not args:
+        print("usage: scenario_env.py --list [FILE] | export FILE ID", file=sys.stderr)
         print(__doc__, file=sys.stderr)
         return 2
     if args[0] == "--list":
@@ -114,6 +156,10 @@ def main() -> int:
         return 0
     if args[0] == "export" and len(args) == 3:
         return export_scenario(load(args[1]), args[2])
+    if args[0] == "export":
+        print("usage: scenario_env.py export FILE ID", file=sys.stderr)
+    else:
+        print(f"unknown subcommand {args[0]!r}", file=sys.stderr)
     print(__doc__, file=sys.stderr)
     return 2
 

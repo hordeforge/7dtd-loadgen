@@ -9,13 +9,21 @@ byte-identical and must never be parsed as shell. run_scenario.sh used to
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "scripts" / "scenario_env.py"
-BASH = "/bin/bash"
+# The reader is bash, not POSIX sh, so resolve it the way the scripts do
+# (env bash): a hardcoded /bin/bash misses distros that install it under
+# /usr/local/bin.
+BASH = shutil.which("bash") or "/bin/bash"
+requires_bash = pytest.mark.skipif(
+    shutil.which("bash") is None, reason="bash not on PATH")
 
 # The reader in run_scenario.sh, verbatim. A value is exported, never evaluated.
 READER = """
@@ -75,17 +83,23 @@ def test_export_emits_bare_key_value_lines(tmp_path):
         assert not line.startswith("export ")
 
 
+@requires_bash
 def test_shell_metacharacters_survive_verbatim(tmp_path):
     # Every one of these is a command substitution, a redirect, a glob, or a
     # quote. Under the old eval they were a code-execution surface; under the
     # reader they are just bytes in a variable.
-    hostile = "$(touch /nonexistent-pwned); `id` && rm -rf / ; * ' \" \\ | > <"
+    # The canary names a path under tmp_path, not a path under /: a test
+    # process that cannot write / would see the file absent either way, so a
+    # /-rooted sentinel passes whether or not the substitution ran.
+    canary = tmp_path / "pwned"
+    hostile = f"$(touch {canary}); `id` && rm -rf / ; * ' \" \\ | > <"
     r = _export(_catalog(tmp_path, {"RE_WORLD_NAME": hostile}))
     assert r.returncode == 0, r.stderr
     assert _read_back(r.stdout, "RE_WORLD_NAME") == hostile
-    assert not Path("/nonexistent-pwned").exists()
+    assert not canary.exists(), f"the value was evaluated: {canary} was created"
 
 
+@requires_bash
 def test_value_containing_equals_is_not_truncated(tmp_path):
     # `IFS='=' read -r key value` gives the last variable the rest of the line,
     # so an '=' inside the value must not split it.
@@ -106,3 +120,56 @@ def test_non_identifier_env_key_is_refused(tmp_path):
     r = _export(_catalog(tmp_path, {"not a key": "x"}))
     assert r.returncode == 1
     assert "refusing env key" in r.stderr
+
+
+def _client_catalog(tmp_path: Path, client: dict) -> Path:
+    doc = {"scenarios": [{"id": "t1", "title": "test", "client": client}]}
+    path = tmp_path / "client.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("payload", [
+    "127.0.0.1; touch {canary}",
+    "127.0.0.1 $(touch {canary})",
+    "host name",
+    "../../etc",
+])
+def test_host_that_could_escape_the_tcp_probe_is_refused(tmp_path, payload):
+    # run_scenario.sh opens /dev/tcp/<host>/<port>; a host with separators or
+    # whitespace is no longer a host there. The first two carry a canary
+    # inside tmp_path, so a host that reached the reader as shell source would
+    # create it rather than merely be refused.
+    canary = tmp_path / "pwned"
+    host = payload.format(canary=canary)
+    r = _export(_client_catalog(tmp_path, {"mode": "probe", "host": host}))
+    assert r.returncode == 1
+    assert "refusing host" in r.stderr
+    assert not canary.exists(), f"{host!r} reached the reader as shell source"
+
+
+@requires_bash
+def test_ordinary_host_still_exports(tmp_path):
+    r = _export(_client_catalog(tmp_path, {"mode": "probe", "host": "10.0.0.5"}))
+    assert r.returncode == 0, r.stderr
+    assert _read_back(r.stdout, "LOADGEN_HOST") == "10.0.0.5"
+
+
+def test_server_script_outside_scripts_dir_is_refused(tmp_path):
+    # run_scenario.sh runs `bash $ROOT/scripts/<script>`; a path escapes it.
+    doc = {"scenarios": [{
+        "id": "t1", "title": "test", "client": {"mode": "probe"},
+        "server": {"script": "../../../tmp/evil.sh"},
+    }]}
+    path = tmp_path / "srv.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    r = _export(path)
+    assert r.returncode == 1
+    assert "refusing server script" in r.stderr
+
+
+@requires_bash
+def test_named_server_script_is_kept(tmp_path):
+    r = _export(_catalog(tmp_path, {}))
+    assert r.returncode == 0, r.stderr
+    assert _read_back(r.stdout, "LOADGEN_SERVER_SCRIPT") == "start.sh"
