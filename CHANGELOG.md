@@ -16,6 +16,12 @@ migration step, and it is filed under **Changed** (a behavior change) or under
 
 ### Changed
 
+- Nothing yet since 0.9.0.
+
+## [0.9.0] - 2026-12-21
+
+### Changed
+
 - Target build moves to V3.5.0 b16: `GameVersion` is `VersionInfo(1, 3, 50, 16)`
   and the login display form is "V 3.5.0". The wire registry is unchanged at
   190 packages (ids 0..189) with the same registration order; no id moved and
@@ -978,7 +984,8 @@ V3.1.0. Bots join over the real game protocol, wander, take pressure, die,
 respawn, and rejoin until a wall-clock timeout. Includes protocol self-tests
 and golden-wire gates, dedicated start helpers, and bench/scenario runners.
 
-[Unreleased]: https://github.com/hordeforge/7dtd-loadgen/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/hordeforge/7dtd-loadgen/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/hordeforge/7dtd-loadgen/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/hordeforge/7dtd-loadgen/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/hordeforge/7dtd-loadgen/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/hordeforge/7dtd-loadgen/compare/v0.5.0...v0.6.0
