@@ -134,6 +134,10 @@ public sealed class NetworkStateObserver
         _ = reader.ReadInt32();
         _ = reader.ReadInt32();
         _ = reader.ReadInt32();
+        // V3.5.0 added instigatorItemName (item internal name, empty for most
+        // buff sources). It does not affect active state here, but its bounded
+        // length is still validated for the body.
+        _ = PackageCodec.ReadBoundedString(reader, "instigator item name");
         if (!_buffFilters.Contains(name)) return;
 
         var state = BuffsFor(entityId);

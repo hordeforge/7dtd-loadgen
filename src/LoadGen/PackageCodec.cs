@@ -88,9 +88,9 @@ public static class PackageCodec
     }
 
     /// <summary>Fallback when PackageIds has not been received yet. Prefer server-advertised version.
-    /// Stock V3.4.0 (b10): Constants..cctor IL builds VersionInformation(1, 3, 40, 10), which
-    /// renders "V 3.4.0" and GSI "V.3.40.10". Older builds are rejected with VersionMismatch.</summary>
-    public static readonly VersionInfo GameVersion = new(1, 3, 40, 10); // EGameReleaseType.V=1; V3.4.0 (b10)
+    /// Stock V3.5.0 (b16): Constants..cctor IL builds VersionInformation(1, 3, 50, 16), which
+    /// renders "V 3.5.0" and GSI "V.3.50.16". Older builds are rejected with VersionMismatch.</summary>
+    public static readonly VersionInfo GameVersion = new(1, 3, 50, 16); // EGameReleaseType.V=1; V3.5.0 (b16)
 
     public readonly record struct VersionInfo(byte ReleaseType, int Major, int Minor, int Build);
 
@@ -367,9 +367,10 @@ public static class PackageCodec
     }
 
     /// <summary>Body-only sizes from live Assembly-CSharp write IL (excludes frame len/id).
-    /// Unchanged in V3.4.0 b10: the wire delta added two drone-recovery packages and
-    /// shifted ids, and no package body layout moved. None of the moved bodies is
-    /// built or decoded here, so no size is pinned for them.</summary>
+    /// Unchanged in V3.5.0 b16: the package registry and every body built or
+    /// size-pinned here are identical to V3.4.0 b10. The one changed body,
+    /// NetPackageAddRemoveBuff, gains a trailing instigatorItemName string and is
+    /// decoded by NetworkStateObserver, not by these builders.</summary>
     public static class GoldenBodySize
     {
         // entityId(4)+pos3f(12)+bUseQ(1)+rot3f(12)+onGround(1) = 30 when !bUseQ
@@ -385,16 +386,15 @@ public static class PackageCodec
         public const int EntityRelPosAndRotNoQContentLen = 22;
     }
 
-    /// <summary>Stock V3.4.0 (b10) wire package ids and registry size.
+    /// <summary>Stock V3.5.0 (b16) wire package ids and registry size.
     /// <para>
-    /// Measured, not inferred: the dedicated server's NetPackagePackageIds (id 0)
-    /// body advertises the table, and a stock V3.4.0 b10 client joining it on
-    /// 2026-11-05 sent the ids below over LiteNet. The capture is
-    /// 7dtd-engine-research/.scratch/livejoin-v340/join-v340.pcap.
-    /// NetPackageDroneRecoveryRequest (45, ToServer) and
-    /// NetPackageDroneRecoveryResponse (46, ToClient) are new, every id above 46
-    /// moved +2, and the registry grew from 188 to 190. NetPackageLight is 187.
-    /// No package body layout changed.
+    /// The V3.4.0 b10 table below was measured from a live join on 2026-11-05
+    /// (7dtd-engine-research/.scratch/livejoin-v340/join-v340.pcap): a stock
+    /// V3.4.0 b10 client sent these ids over LiteNet. V3.5.0 b16 keeps the same
+    /// 190 packages, registration walk and metadata order; the IL probe over the
+    /// shipped DLL reproduces the table byte for byte and a 2026-12-21 live join
+    /// advertised maps=190. NetPackageAddRemoveBuff (3) gained a trailing
+    /// instigatorItemName string; no id moved and no package was added or removed.
     /// </para>
     /// <para>
     /// The client resolves ids from the server's PackageIds table by name and never
@@ -547,10 +547,10 @@ public static class PackageCodec
         // user+token, version, compVersion, discordId). Parse the body back and
         // verify the sequence (string fields: 4-byte length + UTF8; u64 at tail).
         // The login sends the display form (VersionLongString), which is what
-        // VersionAuthorizer compares: b10 (1,3,40,10) renders "V 3.4.0".
+        // VersionAuthorizer compares: b16 (1,3,50,16) renders "V 3.5.0".
         string ver = VersionLongString(GameVersion);
-        if (ver != "V 3.4.0")
-            return $"VersionLongString want 'V 3.4.0' got '{ver}' (Minor packed)";
+        if (ver != "V 3.5.0")
+            return $"VersionLongString want 'V 3.5.0' got '{ver}' (Minor packed)";
         var login = BuildPlayerLogin(1, "golden", ver, ver, discordUserId: 0xDEADBEEF);
         var loginBody = ExtractBody(login);
         int off = 0;
@@ -631,20 +631,21 @@ public static class PackageCodec
             return "SpawnedInWorld position mismatch";
         if (BinaryPrimitives.ReadInt32LittleEndian(spawnBody.AsSpan(16)) != 99) return "SpawnedInWorld entityId want 99";
 
-        // Historical live PackageIds head fixtures (channel0, uncompressed, pkgId 0,
-        // maps=189): V3.0.1 (b4) and V3.1.0 (b14). Envelope fields are identical
-        // across the two; only VersionInformation Major/Minor/Build differ. Captured
-        // from dedicated RECV (first 48 bytes). No current-build head was captured,
-        // so its mapping count is not pinned against a head.
-        static string? CheckLivePackageIdsHead(byte[] liveHead, int minor, int build, string label)
+        // Live PackageIds head fixtures (channel0, uncompressed, pkgId 0),
+        // captured from dedicated RECV (first 48 bytes). V3.0.1 (b4) and V3.1.0
+        // (b14) carried 189 mappings; V3.5.0 (b16) carries 190, the same registry
+        // V3.4.0 measured. Envelope fields are identical across them; the version
+        // triple, payload/content sizes and mapping count move together.
+        static string? CheckLivePackageIdsHead(
+            byte[] liveHead, int minor, int build, int payloadSize, int contentLen, int maps, string label)
         {
             if (liveHead[0] != 0) return label + " hex channel";
             int livePayload = BinaryPrimitives.ReadInt32LittleEndian(liveHead.AsSpan(1));
-            if (livePayload != 0x12BC) return label + $" payloadSize want 4796 got {livePayload}";
+            if (livePayload != payloadSize) return label + $" payloadSize want {payloadSize} got {livePayload}";
             if (liveHead[5] != 0 || liveHead[6] != 0) return label + " comp/enc";
             if (BinaryPrimitives.ReadUInt16LittleEndian(liveHead.AsSpan(7)) != 1) return label + " count";
             int liveContent = BinaryPrimitives.ReadInt32LittleEndian(liveHead.AsSpan(9));
-            if (liveContent != 0x12B8) return label + $" contentLen want 4792 got {liveContent}";
+            if (liveContent != contentLen) return label + $" contentLen want {contentLen} got {liveContent}";
             if (BinaryPrimitives.ReadUInt16LittleEndian(liveHead.AsSpan(13)) != 0) return label + " pkgId want 0";
             // version @15: release:u8 major:i32 minor:i32 build:i32
             if (liveHead[15] != 1
@@ -652,21 +653,26 @@ public static class PackageCodec
                 || BinaryPrimitives.ReadInt32LittleEndian(liveHead.AsSpan(20)) != minor
                 || BinaryPrimitives.ReadInt32LittleEndian(liveHead.AsSpan(24)) != build)
                 return label + " version fields";
-            if (BinaryPrimitives.ReadInt32LittleEndian(liveHead.AsSpan(28)) != 0xBD)
-                return label + " map count want 189";
+            if (BinaryPrimitives.ReadInt32LittleEndian(liveHead.AsSpan(28)) != maps)
+                return label + $" map count want {maps}";
             return null;
         }
 
-        // Historical V3.0.1 (b4): minor=1 build=4
+        // Historical V3.0.1 (b4): minor=1 build=4, maps=189
         byte[] liveHead301 = Convert.FromHexString(
             "00BC12000000000100B8120000000001030000000100000004000000BD000000144E65745061636B6167655061636B61");
-        // Live V3.1.0 (b14): minor=10 build=14 (captured 2026-08-02 Navezgane join)
+        // Live V3.1.0 (b14): minor=10 build=14, maps=189 (captured 2026-08-02 Navezgane join)
         byte[] liveHead310 = Convert.FromHexString(
             "00BC12000000000100B8120000000001030000000A0000000E000000BD000000144E65745061636B6167655061636B61");
-        var err301 = CheckLivePackageIdsHead(liveHead301, minor: 1, build: 4, label: "v3.0.1 fixture");
+        // Live V3.5.0 (b16): minor=50 build=16, maps=190 (captured 2026-12-21 join)
+        byte[] liveHead350 = Convert.FromHexString(
+            "00C912000000000100C5120000000001030000003200000010000000BE000000144E65745061636B6167655061636B61");
+        var err301 = CheckLivePackageIdsHead(liveHead301, minor: 1, build: 4, payloadSize: 0x12BC, contentLen: 0x12B8, maps: 189, label: "v3.0.1 fixture");
         if (err301 != null) return err301;
-        var err310 = CheckLivePackageIdsHead(liveHead310, minor: 10, build: 14, label: "v3.1.0 fixture");
+        var err310 = CheckLivePackageIdsHead(liveHead310, minor: 10, build: 14, payloadSize: 0x12BC, contentLen: 0x12B8, maps: 189, label: "v3.1.0 fixture");
         if (err310 != null) return err310;
+        var err350 = CheckLivePackageIdsHead(liveHead350, minor: 50, build: 16, payloadSize: 0x12C9, contentLen: 0x12C5, maps: 190, label: "v3.5.0 fixture");
+        if (err350 != null) return err350;
 
         // Stock id table <-> golden bodies: a frame built under the table id
         // must parse back under that id with the pinned body length, so a table
@@ -1065,7 +1071,7 @@ public static class PackageCodec
         using var r = new BinaryReader(ms, Encoding.UTF8);
         var ver = ReadVersion(r);
         int n = r.ReadInt32();
-        // Stock V3.4.0 (b10) advertises 190 entries (measured from a live join,
+        // Stock V3.5.0 (b16) advertises 190 entries (unchanged from V3.4.0,
         // see StockWireIds); the bound below is a safety cap, not that count. A
         // hostile count used to allocate a multi-gigabyte string array before the
         // body was validated.

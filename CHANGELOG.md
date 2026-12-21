@@ -16,7 +16,22 @@ migration step, and it is filed under **Changed** (a behavior change) or under
 
 ### Changed
 
-- Nothing yet since 0.8.0.
+- Target build moves to V3.5.0 b16: `GameVersion` is `VersionInfo(1, 3, 50, 16)`
+  and the login display form is "V 3.5.0". The wire registry is unchanged at
+  190 packages (ids 0..189) with the same registration order; no id moved and
+  no package was added or removed.
+- `NetPackageAddRemoveBuff` gained a trailing `instigatorItemName` string in
+  V3.5.0. `NetworkStateObserver` now reads and bounds-checks it; a b10 and a
+  b16 peer disagree on the package length (the version gate rejects a mixed
+  pair before buffs can flow).
+- `--golden-wire` pins the V3.5.0 display form and a live V3.5.0 `PackageIds`
+  head fixture (`(1,3,50,16)`, maps=190). `StockWireIds` keeps the measured
+  V3.4.0 b10 table, unchanged in V3.5.0 by the IL probe and live `maps=190`.
+- Verified against stock V3.5.0 b16 dedicated: `maps=190` and
+  `LoginAnswered: allowed=True` on every bot, and a four-bot 45 s wander
+  cohort met the pass rate at 100 % with no disconnects. Same harness
+  conditions as V3.4.0 (`Local` in `serverplatforms`, bundled `LiteNetLib.dll`
+  via `GAME_DIR`).
 
 ## [0.8.0] - 2026-11-05
 

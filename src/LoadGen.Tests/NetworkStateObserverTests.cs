@@ -115,6 +115,38 @@ public sealed class NetworkStateObserverTests
     }
 
     [Fact]
+    public void BuffDelta_ReadsTheTrailingInstigatorItemName()
+    {
+        var events = new List<string>();
+        var observer = new NetworkStateObserver(2, Array.Empty<string>(), new[] { "buffAtomicFallout" }, events.Add);
+        observer.Observe("NetPackageAddRemoveBuff", Buff(44, "buffAtomicFallout", true, "meleeToolTorch"));
+        observer.Observe("NetPackageAddRemoveBuff", Buff(44, "buffAtomicFallout", false));
+        Assert.Contains("\"active\":true", events[0]);
+        Assert.Contains("\"active\":false", events[1]);
+    }
+
+    [Fact]
+    public void BuffDelta_RejectsAMissingTrailingInstigatorItemName()
+    {
+        var observer = new NetworkStateObserver(1, Array.Empty<string>(), new[] { "buffAtomicFallout" }, _ => { });
+        Assert.Throws<InvalidDataException>(
+            () => observer.Observe("NetPackageAddRemoveBuff", Buff(44, "buffAtomicFallout", true, includeItemName: false)));
+    }
+
+    [Fact]
+    public void BuffDelta_RejectsAnInstigatorItemNameLengthTheBodyCannotHold()
+    {
+        var observer = new NetworkStateObserver(1, Array.Empty<string>(), new[] { "buffAtomicFallout" }, _ => { });
+        byte[] body = Body(w =>
+        {
+            w.Write(44); w.Write("buffAtomicFallout"); w.Write(12f); w.Write(true); w.Write(-1);
+            w.Write(1); w.Write(2); w.Write(3); w.Write(HugeNamePrefix());
+        });
+        Assert.Throws<InvalidDataException>(
+            () => observer.Observe("NetPackageAddRemoveBuff", body));
+    }
+
+    [Fact]
     public void FullState_EmitsFilteredCVarsAndBuffs()
     {
         var events = new List<string>();
@@ -256,10 +288,11 @@ public sealed class NetworkStateObserverTests
         w.Write(entityId); w.Write(name); w.Write(value); w.Write(operation);
     });
 
-    static byte[] Buff(int entityId, string name, bool adding) => Body(w =>
+    static byte[] Buff(int entityId, string name, bool adding, string? itemName = "", bool includeItemName = true) => Body(w =>
     {
         w.Write(entityId); w.Write(name); w.Write(12f); w.Write(adding); w.Write(-1);
         w.Write(1); w.Write(2); w.Write(3);
+        if (includeItemName) w.Write(itemName ?? "");
     });
 
     static byte[] Snapshot()

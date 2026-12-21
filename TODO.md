@@ -132,13 +132,14 @@ record, and documentation of any protocol-version restriction.
 - R63: loadgen Traverse mode (BotMode.Traverse=9) - straight-line roam, exempt from the 45m origin leash + 20km outer leash, relies on GroundAdopted for Y. Built+selftest PASS.
 - R63 FINDING: Traverse steady chunk stream = 1.78 MB/s, IDENTICAL to wander (1.76). Bots stay ~70m from spawn with Y pinned at 72.0 despite 95% walk actions => 7DTD SERVER-SIDE MOVEMENT VALIDATION clamps client position updates exceeding walk-speed, so LiteNetLib bots cannot escape the spawn area. Steady chunk bandwidth does NOT scale with movement mode (reinforces R56: chunk streaming is a join-time burst, not a steady lag driver). To make bots truly roam, movement must respect server speed validation (small deltas at realistic walk speed) - deeper protocol work, deferred. Traverse leash removal is correct; caveat documented.
 
-## Residual (target V3.4.0 b10, reviewed 2026-11-05)
+## Residual (target V3.5.0 b16, reviewed 2026-12-21)
 
 | Residual | Status | Notes |
 |---|---|---|
-| GameVersion pin `(1,3,40,10)` / display V 3.4.0 | **done** | PackageCodec (`Constants..cctor` on b10 builds that tuple); dual PackageIds head fixtures are the historical 3.0.1 (b4) and 3.1.0 (b14) captures, so the head fixtures do not cover the current pin |
-| Golden-wire PackageIds head | **partial** | maps=189 asserted, but only for the 3.0.1/3.1.0 heads; no V3.4.0 (b10) head captured. `StockWireIds` carries the measured 190-id V3.4.0 table (live join 2026-11-05) and `--golden-wire` cross-checks it against the body builders |
-| V3.4.0 b10 live join | **done** | 2026-11-05 against `~/.cache/zdtd-scratch/sdtd_v340`: `PackageIdsReceived ver=V 3.4.0 (1.3.40.10) maps=190`, `LoginAnswered allowed=True`, 4-bot 45 s cohort passRate 100 %. Two conditions recorded in README "Verified game builds": the server needs `Local` in `serverplatforms`, and the client needs the game's bundled LiteNetLib (`GAME_DIR` build), since the NuGet fallback fails with ConnectionFailed |
+| GameVersion pin `(1,3,50,16)` / display V 3.5.0 | **done** | PackageCodec (`Constants..cctor` on b16 builds that tuple); PackageIds head fixtures are live captures of 3.0.1 (b4), 3.1.0 (b14) and 3.5.0 (b16), so the current pin is covered |
+| Golden-wire PackageIds head | **done** | V3.5.0 b16 head asserts `(1,3,50,16)` and maps=190 (live join 2026-12-21); historical 3.0.1/3.1.0 heads assert maps=189. `StockWireIds` carries the measured 190-id table (live join 2026-11-05), unchanged in V3.5.0 by IL probe and the live `maps=190`, and `--golden-wire` cross-checks it against the body builders |
+| V3.5.0 b16 live join | **done** | 2026-12-21 against a copy of `~/.cache/zdtd-scratch/sdtd_v350` at `.scratch/v350-server`: server `Version: V 3.5.0 (b16)`, `PackageIdsReceived ver=V 3.5.0 (1.3.50.16) maps=190`, `LoginAnswered allowed=True`, 4-bot 45 s cohort passRate 100 % with 0 disconnects. Evidence in `.scratch/live-v350/`. Same harness conditions as V3.4.0: `Local` in `serverplatforms`, and the game's bundled LiteNetLib (`GAME_DIR` build) |
+| NetPackageAddRemoveBuff trailing string | **done** | V3.5.0 b16 added `instigatorItemName` after `instigatorPos`; `NetworkStateObserver` reads and bounds-checks it, covered by unit tests. Breaks mixed b10/b16 peers; the version gate rejects them first |
 | Early join "still initializing" kick | **ops** | Wait for world ready; not version mismatch |
 | Login deny reason 14 on some soaks | **open if repro** | Earlier misread; re-verify if full bot soaks fail after ready |
 | H500 / expanded-world live validate | open | Next checkbox above |
