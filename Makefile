@@ -188,7 +188,7 @@ endif
 lint: doctor
 	shellcheck -x -P "$(SCRIPTS)" "$(SCRIPTS)"/*.sh
 	@cd "$(ROOT)" && uv run --locked --extra dev ruff check .
-	@cd "$(ROOT)" && uv run --locked --extra dev ty check
+	@cd "$(ROOT)" && uv check --locked --preview-features check-command --extra dev
 
 # One Python gate without the full-suite noise: make pytest-one T=test_procs
 # (T matches any substring of a test name). Mirrors unittest-one for the C#
