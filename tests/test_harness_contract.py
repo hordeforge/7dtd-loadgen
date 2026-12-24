@@ -10,6 +10,7 @@ left to a reviewer to re-derive on every edit.
   - the bench client is launched from an argv array, never a `bash -c` body
   - the CI checkouts do not persist GITHUB_TOKEN into .git/config
 """
+
 from __future__ import annotations
 
 import re
@@ -149,9 +150,9 @@ def test_measured_runs_hold_the_overlap_lock_for_the_whole_run():
     )
     # reset_world.sh stops the dedicated and wipes its save, so it is the same
     # hazard: a reset during a measured run destroys the world being measured.
-    assert RESET_WORLD.index("acquire_run_lock") < RESET_WORLD.index(
-        "pgrep -x 7DaysToDieServe"
-    ), "reset_world.sh kills the dedicated without holding the target lock"
+    assert RESET_WORLD.index("acquire_run_lock") < RESET_WORLD.index("pgrep -x 7DaysToDieServe"), (
+        "reset_world.sh kills the dedicated without holding the target lock"
+    )
     assert "LOADGEN_ALLOW_OVERLAP=1 exec" in RESET_WORLD, (
         "the reset holds the lock, so the boot it execs needs the opt-out"
     )
@@ -166,16 +167,14 @@ def test_overlap_lock_has_one_implementation():
         "compare_sut.sh": COMPARE_SUT,
         "bench_stock.sh": BENCH,
         "run_loadgen.sh": (ROOT / "scripts/run_loadgen.sh").read_text(encoding="utf-8"),
-        "start_dedicated_prefab.sh": (
-            ROOT / "scripts/start_dedicated_prefab.sh"
-        ).read_text(encoding="utf-8"),
+        "start_dedicated_prefab.sh": (ROOT / "scripts/start_dedicated_prefab.sh").read_text(
+            encoding="utf-8"
+        ),
         "reset_world.sh": RESET_WORLD,
     }
     for name, text in callers.items():
         assert "harness_lib.sh" in text, f"{name} does not source harness_lib.sh"
-        code = "\n".join(
-            line for line in text.splitlines() if not line.lstrip().startswith("#")
-        )
+        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
         assert "flock" not in code, (
             f"{name} locks inline; call acquire_run_lock from "
             "scripts/harness_lib.sh so one implementation owns the tag"
@@ -197,8 +196,7 @@ def test_release_gate_verifies_the_dispatched_tag():
         "the release gate must fetch the requested tag, not the dispatched ref"
     )
     assert 'GITHUB_REF_NAME"' not in release, (
-        "GITHUB_REF_NAME is the branch on a dispatch; the tag must come from "
-        "inputs.tag"
+        "GITHUB_REF_NAME is the branch on a dispatch; the tag must come from inputs.tag"
     )
 
 
@@ -225,4 +223,3 @@ def test_boot_waits_report_measured_elapsed_not_the_round_count():
         assert not re.search(r"\$\{?i\}?\*\d+s", text), (
             f"{name}: a duration taken from the round counter is not a duration"
         )
-

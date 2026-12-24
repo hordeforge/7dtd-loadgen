@@ -40,8 +40,7 @@ def test_package_references_are_exact_pins():
 def test_emit_is_deterministic_and_path_free():
     props = (ROOT / "Directory.Build.props").read_text(encoding="utf-8")
     assert "<Deterministic>true</Deterministic>" in props, (
-        "Directory.Build.props must set Deterministic, or the same source can "
-        "emit different bytes"
+        "Directory.Build.props must set Deterministic, or the same source can emit different bytes"
     )
     assert "<PathMap>" in props, (
         "Directory.Build.props must set PathMap, or building from a different "
@@ -151,8 +150,7 @@ def test_uv_lock_is_not_gitignored():
     silently stops being one the moment it is regenerated."""
     rules = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "!uv.lock" in [r.strip() for r in rules], (
-        ".gitignore hides uv.lock behind *.lock; a regenerated lock could not "
-        "be staged"
+        ".gitignore hides uv.lock behind *.lock; a regenerated lock could not be staged"
     )
     assert (ROOT / "uv.lock").is_file()
 

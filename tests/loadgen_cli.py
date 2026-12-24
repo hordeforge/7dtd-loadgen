@@ -42,11 +42,14 @@ def build() -> None:
         return
     # No dotnet anywhere: every CLI test would otherwise fail on a missing
     # executable, which reads as a code failure rather than an absent SDK.
-    if not (shutil.which("dotnet") or any(
-        Path(r, "dotnet").is_file()
-        for r in (os.environ.get("DOTNET_ROOT", ""), str(Path.home() / ".cache" / "dotnet-sdk"))
-        if r
-    )):
+    if not (
+        shutil.which("dotnet")
+        or any(
+            Path(r, "dotnet").is_file()
+            for r in (os.environ.get("DOTNET_ROOT", ""), str(Path.home() / ".cache" / "dotnet-sdk"))
+            if r
+        )
+    ):
         pytest.skip("no dotnet SDK on this host; run `make build` first")
     r = subprocess.run(
         # -p:GameDir= pins the NuGet LiteNetLib, as every make and shell lane
@@ -77,6 +80,13 @@ def run(args: list[str], timeout: float = 60.0) -> subprocess.CompletedProcess[s
     # Client logs embed server-controlled chat text (non-ASCII player names);
     # a locale-default decode would raise on the first non-UTF-8-locale byte.
     return subprocess.run(
-        cmd, cwd=str(ROOT), env=env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=timeout, check=False,
+        cmd,
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
     )

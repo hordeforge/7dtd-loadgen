@@ -75,7 +75,8 @@ def acquire(host: str, port: str | int) -> int | None:
         raise LockUnavailable(
             f"cannot open {path} ({e.__class__.__name__}: {e}); the overlap "
             f"guard is INACTIVE, so a second run on {host}:{port} would not "
-            f"be refused") from e
+            f"be refused"
+        ) from e
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -102,22 +103,28 @@ def acquire_or_exit(host: str, port: str | int, what: str) -> int:
         # operator to wait for a run that does not exist, and reusing the busy
         # exit code would report an overlap that did not happen.
         print(f"ERROR: {e}", file=sys.stderr)
-        print(f"       Refusing to run the {what} without the overlap guard.",
-              file=sys.stderr)
-        print("       Set XDG_RUNTIME_DIR (or TMPDIR) to a writable directory "
-              "and re-run, or run with LOADGEN_ALLOW_OVERLAP=1 if you meant it.",
-              file=sys.stderr)
+        print(f"       Refusing to run the {what} without the overlap guard.", file=sys.stderr)
+        print(
+            "       Set XDG_RUNTIME_DIR (or TMPDIR) to a writable directory "
+            "and re-run, or run with LOADGEN_ALLOW_OVERLAP=1 if you meant it.",
+            file=sys.stderr,
+        )
         raise SystemExit(LOCK_UNAVAILABLE_EXIT) from None
     if fd is None:
         print(
-            f"ERROR: another loadgen run holds {lock_path(host, port)} "
-            f"(target {host}:{port}).",
+            f"ERROR: another loadgen run holds {lock_path(host, port)} (target {host}:{port}).",
             file=sys.stderr,
         )
-        print(f"       A second {what} would kill the first run's dedicated and "
-              f"cohort, and both would report numbers from a world neither "
-              f"measured.", file=sys.stderr)
-        print("       Wait for it to finish, stop it, or set "
-              "LOADGEN_ALLOW_OVERLAP=1 if you meant it.", file=sys.stderr)
+        print(
+            f"       A second {what} would kill the first run's dedicated and "
+            f"cohort, and both would report numbers from a world neither "
+            f"measured.",
+            file=sys.stderr,
+        )
+        print(
+            "       Wait for it to finish, stop it, or set "
+            "LOADGEN_ALLOW_OVERLAP=1 if you meant it.",
+            file=sys.stderr,
+        )
         raise SystemExit(LOCK_BUSY_EXIT)
     return fd

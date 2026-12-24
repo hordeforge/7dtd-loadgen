@@ -21,16 +21,27 @@ TOOL = ROOT / "scripts" / "stats_pass_fail.py"
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(TOOL), *args],
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=30, check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
     )
 
 
 def test_counts_come_from_the_stats_artifact(tmp_path):
     stats = tmp_path / "stats.json"
     stats.write_text(
-        json.dumps({"schema": "7dtd.loadgen.stats.v1", "total": 16,
-                    "pass": 12, "fail": 4, "passRate": 0.75}),
+        json.dumps(
+            {
+                "schema": "7dtd.loadgen.stats.v1",
+                "total": 16,
+                "pass": 12,
+                "fail": 4,
+                "passRate": 0.75,
+            }
+        ),
         encoding="utf-8",
     )
     r = _run(str(stats))

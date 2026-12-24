@@ -45,22 +45,40 @@ def test_gitattributes_pins_eol_lf_for_scripts_and_data_files() -> None:
 def test_bench_report_artifacts_are_lf_only(tmp_path: Path) -> None:
     lap = tmp_path / "lap1" / "bench"
     lap.mkdir(parents=True)
-    (lap / "run-meta.json").write_text(json.dumps({
-        "scenario": "bench", "summary": {"pass": 4, "fail": 0},
-        "hostLoadStart": "1.0", "hostLoadEnd": "1.0",
-        "startUtc": "2026-08-22T10:00:00Z", "endUtc": "2026-08-22T10:01:00Z",
-        "bench": {"windowStartMs": 30000, "windowEndMs": 90000,
-                  "actionsPerSec": 280.0, "activeMin": 0, "activeMax": 4},
-    }), encoding="utf-8")
+    (lap / "run-meta.json").write_text(
+        json.dumps(
+            {
+                "scenario": "bench",
+                "summary": {"pass": 4, "fail": 0},
+                "hostLoadStart": "1.0",
+                "hostLoadEnd": "1.0",
+                "startUtc": "2026-08-22T10:00:00Z",
+                "endUtc": "2026-08-22T10:01:00Z",
+                "bench": {
+                    "windowStartMs": 30000,
+                    "windowEndMs": 90000,
+                    "actionsPerSec": 280.0,
+                    "activeMin": 0,
+                    "activeMax": 4,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
     (lap / "stats.json").write_text(
-        json.dumps({"passRate": 1.0, "bench": {"actionsPerSec": 280.0}}),
-        encoding="utf-8")
+        json.dumps({"passRate": 1.0, "bench": {"actionsPerSec": 280.0}}), encoding="utf-8"
+    )
 
     out = tmp_path / "out"
     proc = subprocess.run(
         [sys.executable, str(BENCH_REPORT), "--laps-dir", str(tmp_path), "--out", str(out)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=30, check=False)
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
     assert proc.returncode == 0, proc.stderr
     # Content first: an empty report has no CR in it either, so the byte check
     # below would pass on a tool that wrote nothing at all.

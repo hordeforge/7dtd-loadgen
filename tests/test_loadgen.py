@@ -90,8 +90,14 @@ def test_unwritable_events_jsonl_fails_clean(scratch: Path) -> None:
     blocked = scratch / "events_jsonl_blocked"
     blocked.write_text("", encoding="utf-8")  # a file where a directory is needed
     r = _run(
-        ["--join", "--observe-cvar", "atomicProtection", "--no-spawn-zombies",
-         "--events-jsonl", str(blocked / "events.jsonl")],
+        [
+            "--join",
+            "--observe-cvar",
+            "atomicProtection",
+            "--no-spawn-zombies",
+            "--events-jsonl",
+            str(blocked / "events.jsonl"),
+        ],
         timeout=20,
     )
     output = r.stdout + r.stderr

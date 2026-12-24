@@ -42,8 +42,7 @@ def _running_sleeper() -> subprocess.Popen[bytes]:
     while time.monotonic() < deadline and proc.pid not in procs.find(MARKER):
         time.sleep(0.05)
     try:
-        assert proc.pid in procs.find(MARKER), (
-            "the sleeper never became visible to the /proc walk")
+        assert proc.pid in procs.find(MARKER), "the sleeper never became visible to the /proc walk"
     except AssertionError:
         proc.kill()
         proc.wait(timeout=10)

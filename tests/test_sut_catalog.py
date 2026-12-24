@@ -31,9 +31,14 @@ CATALOG = json.loads(sut_catalog.CATALOG.read_text(encoding="utf-8"))
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args], cwd=str(ROOT),
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=60, check=False,
+        [sys.executable, str(SCRIPT), *args],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
     )
 
 
@@ -61,7 +66,8 @@ def test_omitted_field_is_an_empty_column_not_a_collapsed_one():
     column, or bash's `read` collapses the blanks and every later field
     shifts by one."""
     omitted = [
-        sid for sid, spec in CATALOG.items()
+        sid
+        for sid, spec in CATALOG.items()
         if any(spec.get(f) in (None, "") for f in sut_catalog.FIELDS)
     ]
     assert omitted, "catalog has no scenario with an omitted field to check"
@@ -106,7 +112,8 @@ def test_field_order_matches_the_columns_compare_sut_reads():
 def test_get_values_match_the_catalog_entry():
     """Column order aside, the row must carry the scenario's own values."""
     scenario_id = next(
-        sid for sid, spec in CATALOG.items()
+        sid
+        for sid, spec in CATALOG.items()
         if all(spec.get(f) not in (None, "") for f in sut_catalog.FIELDS)
     )
     row = _columns(_run("get", scenario_id).stdout.rstrip("\n"))

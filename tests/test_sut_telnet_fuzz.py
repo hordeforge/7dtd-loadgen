@@ -121,7 +121,7 @@ def _mutate(rng: random.Random, line: str) -> str:
             if rng.random() < 0.5:
                 line = line[:at] + rng.choice(VALUE_POOL) + line[at:]
             else:
-                line = line[:at] + line[at + 1:]
+                line = line[:at] + line[at + 1 :]
             spans = _values(line)
             continue
         if rng.random() < 0.5:
@@ -143,14 +143,16 @@ def _assert_redacted(out: str, planted: str) -> None:
     for secret in SECRETS:
         assert secret not in out, f"{secret} survived redaction: {out!r}"
     numbers = [int(n) for n in PSEUDONYM.findall(out)]
-    assert set(numbers) == set(range(1, max(numbers, default=0) + 1)), \
+    assert set(numbers) == set(range(1, max(numbers, default=0) + 1)), (
         f"pseudonyms were skipped or reused: {out!r}"
+    )
     # Nothing that parses as an address may leave the redactor, in any mutated
     # position: the banner address and the per-player remote address are the
     # two the commit is not allowed to carry.
     for found in ADDRESS.findall(out):
-        assert ipaddress.ip_address(found.split(":")[0]).is_loopback, \
+        assert ipaddress.ip_address(found.split(":")[0]).is_loopback, (
             f"non-loopback address {found} survived: {out!r}"
+        )
     # One console line in, one transcript line out, and a line carrying no
     # identity at all is left exactly as the console wrote it: the comparable
     # evidence the report reads must not be rewritten on the way through.
@@ -174,8 +176,10 @@ def test_embedded_line_breaks_cannot_hide_a_name() -> None:
     record that carries one hands the parser two lines where the console sent
     one. Both halves still have to be redacted, and the row count the surface
     parser sees still has to match the console's."""
-    row = ("0. id=171, [type=EntityPlayer, name=Alice, id=171], pos=(1, 2, 3), "
-           "pltfmid=Local_Alice, crossid=76561198021925107, ip=10.1.2.3, deaths=0")
+    row = (
+        "0. id=171, [type=EntityPlayer, name=Alice, id=171], pos=(1, 2, 3), "
+        "pltfmid=Local_Alice, crossid=76561198021925107, ip=10.1.2.3, deaths=0"
+    )
     breakers = ["\r", "\r\n", "\x0b", "\x0c", "\u2028", "\u2029"]
     for breaker in breakers:
         planted = breaker.join([row])
@@ -246,9 +250,12 @@ def test_a_decorated_record_still_drops_what_it_carries(prefix: str) -> None:
     it relays its own log. The record patterns are anchored, so a prefix
     defeats every one of them and keeps the identity behind it."""
     out = sut_telnet.redact_identities(
-        prefix + "Server IP:   118.189.191.239\n"
-        + prefix + "0. id=171, Alice, pos=(1, 2, 3), deaths=0, ip=10.1.2.3\n"
-        + prefix + "2026-08-12 45.9 INF NET: LiteNetLib: Client connect from: "
+        prefix
+        + "Server IP:   118.189.191.239\n"
+        + prefix
+        + "0. id=171, Alice, pos=(1, 2, 3), deaths=0, ip=10.1.2.3\n"
+        + prefix
+        + "2026-08-12 45.9 INF NET: LiteNetLib: Client connect from: "
         "10.1.2.3:50922 / 0 (Reason)\n"
     )
     assert "118.189.191.239" not in out
@@ -265,8 +272,12 @@ def test_huge_hostile_transcript_stays_linear() -> None:
     The row and platform-id patterns are anchored, so a long line with a long
     unterminated field is the shape that makes them walk the remainder per
     start position. The scan must stay proportional to the transcript."""
-    hostile = ("  1. id=171, [type=EntityPlayer, name=" + "n" * (2 * 1024 * 1024)
-               + "\n" + ("Server IP: 10.0.0.1:26900\n" * 40_000))
+    hostile = (
+        "  1. id=171, [type=EntityPlayer, name="
+        + "n" * (2 * 1024 * 1024)
+        + "\n"
+        + ("Server IP: 10.0.0.1:26900\n" * 40_000)
+    )
     start = time.perf_counter()
     out = sut_telnet.redact_identities(hostile)
     elapsed = time.perf_counter() - start
@@ -281,8 +292,13 @@ def test_mutating_command_check_is_case_and_argument_smart() -> None:
     scenario definition. This driver re-runs as a health probe, so a verb
     smuggled past the leading-token check applies its effect on every probe."""
     for smuggled in (
-        " KICK Alice", "kickall", "\tSave", "spawnentity 0,zombieBoe",
-        "cexec 'rm -rf /'", "  givexp Alice 1000", "Shutdown",
+        " KICK Alice",
+        "kickall",
+        "\tSave",
+        "spawnentity 0,zombieBoe",
+        "cexec 'rm -rf /'",
+        "  givexp Alice 1000",
+        "Shutdown",
     ):
         assert sut_telnet.mutating_command(smuggled), smuggled
     for harmless in ("gettime", "listplayers", "  listents ", "", "kick-assist"):

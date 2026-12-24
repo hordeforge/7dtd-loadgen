@@ -66,11 +66,16 @@ def _py(args: list[str]) -> subprocess.CompletedProcess[str]:
 def _make_run(run_dir: Path, sut: str, stock: bool) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "run-meta.json").write_text(
-        json.dumps({"scenario": "scenario", "sut": sut, "startedAt": "2026-08-12T00:00:00Z",
-                    "client": {"count": "1", "actions": "0", "timeoutMs": "60000",
-                               "host": "127.0.0.1"},
-                    "loadgen": {"git": "abc1234", "dirtyFiles": "0"},
-                    "zdtd": {"git": "def5678", "dirtyFiles": "1"}}),
+        json.dumps(
+            {
+                "scenario": "scenario",
+                "sut": sut,
+                "startedAt": "2026-08-12T00:00:00Z",
+                "client": {"count": "1", "actions": "0", "timeoutMs": "60000", "host": "127.0.0.1"},
+                "loadgen": {"git": "abc1234", "dirtyFiles": "0"},
+                "zdtd": {"git": "def5678", "dirtyFiles": "1"},
+            }
+        ),
         encoding="utf-8",
     )
     (run_dir / "loadgen.log").write_text(
@@ -83,39 +88,50 @@ def _make_run(run_dir: Path, sut: str, stock: bool) -> None:
     # Stock listents names are bracket-wrapped "[type=X, name=X, id=N]";
     # zdtd's mirror prints a bare class name.
     if stock:
-        zombie_row = ("0. id=9, [type=EntityZombie, name=EntityZombie, id=9], "
-                      "pos=(1.0, 2.0, 3.0), rot=(0.0, 0.0, 0.0), "
-                      "lifetime=float.Max, remote=False, dead=False, health=100\n")
+        zombie_row = (
+            "0. id=9, [type=EntityZombie, name=EntityZombie, id=9], "
+            "pos=(1.0, 2.0, 3.0), rot=(0.0, 0.0, 0.0), "
+            "lifetime=float.Max, remote=False, dead=False, health=100\n"
+        )
     else:
-        zombie_row = ("0. id=9, zombie, pos=(1.0, 2.0, 3.0), rot=(0.0, 0.0, 0.0), "
-                      "lifetime=float.Max, remote=False, dead=False, health=100\n")
-    animal_row = ("1. id=10, animal, pos=(2.0, 2.0, 3.0), rot=(0.0, 0.0, 0.0), "
-                  "lifetime=float.Max, remote=False, dead=False, health=100\n")
+        zombie_row = (
+            "0. id=9, zombie, pos=(1.0, 2.0, 3.0), rot=(0.0, 0.0, 0.0), "
+            "lifetime=float.Max, remote=False, dead=False, health=100\n"
+        )
+    animal_row = (
+        "1. id=10, animal, pos=(2.0, 2.0, 3.0), rot=(0.0, 0.0, 0.0), "
+        "lifetime=float.Max, remote=False, dead=False, health=100\n"
+    )
     if stock:
         listents = zombie_row + "Total of 1 in the game\n"
-        gs = ("GameStat.DayNightLength = 60\nGameStat.TimeOfDayIncPerSec = 6\n"
-              "GameStat.AirDropFrequency = 3\n")
-        banner = ("Server port: 26900\nMax players: 64\nWorld: Navezgane\n"
-                  "Difficulty: 1\nGame name: join-probe_stock\n")
+        gs = (
+            "GameStat.DayNightLength = 60\nGameStat.TimeOfDayIncPerSec = 6\n"
+            "GameStat.AirDropFrequency = 3\n"
+        )
+        banner = (
+            "Server port: 26900\nMax players: 64\nWorld: Navezgane\n"
+            "Difficulty: 1\nGame name: join-probe_stock\n"
+        )
     else:
         listents = zombie_row + animal_row + "Total of 2 in the game\n"
-        gs = ("GameStat.DayNightLength = 60\nGameStat.TimeOfDayIncPerSec = 20\n"
-              "GameStat.AirDropFrequency = 0\n")
-        banner = ("Server port: 27120\nMax players: 64\nWorld: Navezgane\n"
-                  "Difficulty: 2\nGame name: join-probe_zdtd\n")
+        gs = (
+            "GameStat.DayNightLength = 60\nGameStat.TimeOfDayIncPerSec = 20\n"
+            "GameStat.AirDropFrequency = 0\n"
+        )
+        banner = (
+            "Server port: 27120\nMax players: 64\nWorld: Navezgane\n"
+            "Difficulty: 2\nGame name: join-probe_zdtd\n"
+        )
     (run_dir / "telnet.txt").write_text(
-        banner +
-        "# ts=2026-08-12T00:00:00Z cmd=gettime\n"
+        banner + "# ts=2026-08-12T00:00:00Z cmd=gettime\n"
         "Day 1, 07:00\n"
         "# ts=2026-08-12T00:00:02Z cmd=listents\n"
-        + listents +
-        "# ts=2026-08-12T00:00:04Z cmd=listplayers\n"
+        + listents
+        + "# ts=2026-08-12T00:00:04Z cmd=listplayers\n"
         f"0. id=171, {PLAYER}, pos=(1.0, 2.0, 3.0), rot=(0.0, 0.0, 0.0), remote=True, "
         "health=100, deaths=0, zombies=0, players=0, score=0, level=1, "
         "pltfmid=Local_X, crossid=Local_X, ip=127.0.0.1, ping=0\n"
-        "Total of 1 in the game\n"
-        + gs +
-        "# ts=2026-08-12T00:00:20Z cmd=gettime\n"
+        "Total of 1 in the game\n" + gs + "# ts=2026-08-12T00:00:20Z cmd=gettime\n"
         "Day 1, 07:08\n",
         encoding="utf-8",
     )
@@ -123,13 +139,22 @@ def _make_run(run_dir: Path, sut: str, stock: bool) -> None:
         apm = run_dir / "apm" / "session_synth_pid9"
         apm.mkdir(parents=True)
         (apm / "summary.json").write_text(
-            json.dumps({
-                "layers": [{"layer": "cpu", "score": 20,
-                            "signals": {"ipc": 0.8, "cycles": 1e9, "instructions": 8e8}},
-                           {"layer": "sync", "score": 10, "signals": {"futex_count": 5}}],
-                "metadata": {"lag_diagnosis": {"verdict": "ok"},
-                             "gc": {"grossAllocMBPerSecond": 1.2, "fullCollections": 1}},
-            }),
+            json.dumps(
+                {
+                    "layers": [
+                        {
+                            "layer": "cpu",
+                            "score": 20,
+                            "signals": {"ipc": 0.8, "cycles": 1e9, "instructions": 8e8},
+                        },
+                        {"layer": "sync", "score": 10, "signals": {"futex_count": 5}},
+                    ],
+                    "metadata": {
+                        "lag_diagnosis": {"verdict": "ok"},
+                        "gc": {"grossAllocMBPerSecond": 1.2, "fullCollections": 1},
+                    },
+                }
+            ),
             encoding="utf-8",
         )
         (run_dir / "server.log").write_text(
@@ -181,8 +206,12 @@ def test_full_comparison_pipeline(tmp_path):
     assert s["log"]["severity"]["EXC"] == 1
     assert "ERR" not in s["log"]["severity"]
     assert s["log"]["telnetCloseErrors"] == 1
-    assert s["telnet"]["entities"] == {"count": 1, "alive": 1, "dead": 0,
-                                       "types": {"EntityZombie": 1}}
+    assert s["telnet"]["entities"] == {
+        "count": 1,
+        "alive": 1,
+        "dead": 0,
+        "types": {"EntityZombie": 1},
+    }
     assert s["telnet"]["players"] == {"count": 1}
     # The listplayers row names a player; the surface keeps the count only, so
     # no per-player identity lands in an artifact the harness commits. The
@@ -245,9 +274,11 @@ def test_boot_evidence_drops_the_operators_home_directory(tmp_path):
     surface = json.loads(r.stdout)
     _assert_absent(surface, ACCOUNT, "dana")
     assert surface["log"]["boot"]["map="] == (
-        "  map=/home/<user>/.local/share/Steam/steamapps/common/7 Days to Die")
+        "  map=/home/<user>/.local/share/Steam/steamapps/common/7 Days to Die"
+    )
     assert surface["log"]["boot"]["save="] == (
-        "  save=/Users/<user>/Desktop/loadgen/workspace/run/zdtd/world")
+        "  save=/Users/<user>/Desktop/loadgen/workspace/run/zdtd/world"
+    )
 
 
 def test_save_total_bytes_excludes_the_region_file_count(tmp_path):
@@ -378,7 +409,8 @@ def test_unknown_sut_name_is_refused(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (run_dir / "server.log").write_text(
-        "2026-08-12T00:00:00 1.0 INF createWorld: Navezgane\n", encoding="utf-8")
+        "2026-08-12T00:00:00 1.0 INF createWorld: Navezgane\n", encoding="utf-8"
+    )
     r = _py([str(TOOLS / "sut_capture.py"), str(run_dir), "stokc"])
     assert r.returncode == 2
     assert r.stdout.strip() == ""
@@ -406,13 +438,24 @@ def test_report_survives_wrong_shaped_surface(tmp_path):
         (scenario / side).mkdir(parents=True)
     (scenario / "stock" / "surface.json").write_text("[1, 2, 3]\n", encoding="utf-8")
     (scenario / "zdtd" / "surface.json").write_text(
-        json.dumps({"join": {"pass": "3", "fail": None}, "log": "not-a-map",
-                    "telnet": {"entities": [], "players": 7, "banner": ["x"],
-                               "gamestats": None, "clockRateGameMinPerRealSec": "fast"},
-                    "saves": {"count": "two", "totalBytes": "big", "files": []},
-                    "meta": {"loadgen": {"git": "abc", "dirtyFiles": "2"}},
-                    "apmStock": {"layers": ["cpu"], "signals": 3}}),
-        encoding="utf-8")
+        json.dumps(
+            {
+                "join": {"pass": "3", "fail": None},
+                "log": "not-a-map",
+                "telnet": {
+                    "entities": [],
+                    "players": 7,
+                    "banner": ["x"],
+                    "gamestats": None,
+                    "clockRateGameMinPerRealSec": "fast",
+                },
+                "saves": {"count": "two", "totalBytes": "big", "files": []},
+                "meta": {"loadgen": {"git": "abc", "dirtyFiles": "2"}},
+                "apmStock": {"layers": ["cpu"], "signals": 3},
+            }
+        ),
+        encoding="utf-8",
+    )
     r = _py([str(TOOLS / "sut_report.py"), str(scenario)])
     assert r.returncode == 0, r.stderr
     assert "NOT COMPARED" in r.stdout
@@ -428,7 +471,8 @@ def test_report_write_failure_exits_nonzero(tmp_path):
     (scenario / "zdtd").mkdir(parents=True)
     for side in ("stock", "zdtd"):
         (scenario / side / "surface.json").write_text(
-            json.dumps({"join": {"pass": 1, "fail": 0}}), encoding="utf-8")
+            json.dumps({"join": {"pass": 1, "fail": 0}}), encoding="utf-8"
+        )
     # REPORT.md as a directory: the open() for writing fails on every path.
     (scenario / "REPORT.md").mkdir()
     r = _py([str(TOOLS / "sut_report.py"), str(scenario)])
@@ -479,23 +523,35 @@ def test_telnet_transcript_round_trips_through_the_capture_reader(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     try:
-        r = _py([str(TOOLS / "sut_telnet.py"), "127.0.0.1", str(port),
-                 "--commands", "gettime,gettime", "--settle-ms", "0",
-                 "--tail-sleep", "0", "--out", str(run_dir / "telnet.txt")])
+        r = _py(
+            [
+                str(TOOLS / "sut_telnet.py"),
+                "127.0.0.1",
+                str(port),
+                "--commands",
+                "gettime,gettime",
+                "--settle-ms",
+                "0",
+                "--tail-sleep",
+                "0",
+                "--out",
+                str(run_dir / "telnet.txt"),
+            ]
+        )
     finally:
         thread.join(timeout=20)
     assert r.returncode == 0, r.stderr
     transcript = (run_dir / "telnet.txt").read_text(encoding="utf-8")
     assert transcript.count("cmd=gettime") == 2, transcript
-    markers = _re.findall(r"^# ts=(\S+) mono=(\d+) cmd=gettime$", transcript,
-                          _re.MULTILINE)
+    markers = _re.findall(r"^# ts=(\S+) mono=(\d+) cmd=gettime$", transcript, _re.MULTILINE)
     assert len(markers) == 2, f"the writer's marker changed shape:\n{transcript}"
 
     r = _py([str(TOOLS / "sut_capture.py"), str(run_dir), "stock"])
     assert r.returncode == 0, r.stderr
     surface = json.loads(r.stdout)
     assert surface["telnet"]["clockRateGameMinPerRealSec"] is not None, (
-        "the reader could not derive a rate from the writer's own transcript")
+        "the reader could not derive a rate from the writer's own transcript"
+    )
 
 
 def test_report_survives_wrong_shaped_subobjects_when_both_sides_ran(tmp_path):
@@ -511,13 +567,18 @@ def test_report_survives_wrong_shaped_subobjects_when_both_sides_ran(tmp_path):
     scenario = tmp_path / "scenario"
     for side in ("stock", "zdtd"):
         (scenario / side).mkdir(parents=True)
-        (scenario / side / "surface.json").write_text(json.dumps({
-            "join": {"pass": 4, "fail": 0},
-            "log": {"severity": None, "boot": 7},
-            "meta": [1, 2],
-            "telnet": {"day": 3, "entities": {"count": 5, "alive": 3}},
-            "saves": {"count": 1, "totalBytes": 2048, "files": {"world": 1}},
-        }), encoding="utf-8")
+        (scenario / side / "surface.json").write_text(
+            json.dumps(
+                {
+                    "join": {"pass": 4, "fail": 0},
+                    "log": {"severity": None, "boot": 7},
+                    "meta": [1, 2],
+                    "telnet": {"day": 3, "entities": {"count": 5, "alive": 3}},
+                    "saves": {"count": 1, "totalBytes": 2048, "files": {"world": 1}},
+                }
+            ),
+            encoding="utf-8",
+        )
     r = _py([str(TOOLS / "sut_report.py"), str(scenario)])
     assert r.returncode == 0, r.stderr
     diff = json.loads((scenario / "diff.json").read_text(encoding="utf-8"))

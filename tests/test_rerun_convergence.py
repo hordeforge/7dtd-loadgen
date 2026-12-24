@@ -84,8 +84,9 @@ def test_reset_world_wipe_twice_leaves_the_same_state(tmp_path):
     # change nothing further (no error, nothing else removed).
     r2 = _reset(ud2)
     assert r2.returncode == 0, r2.stderr
-    assert sorted(str(p.relative_to(ud2)) for p in ud2.rglob("*")) == \
-        sorted(str(p.relative_to(ud1)) for p in ud1.rglob("*"))
+    assert sorted(str(p.relative_to(ud2)) for p in ud2.rglob("*")) == sorted(
+        str(p.relative_to(ud1)) for p in ud1.rglob("*")
+    )
 
 
 def test_reset_world_refuses_a_game_name_it_cannot_wipe_safely(tmp_path):
@@ -154,8 +155,9 @@ def test_overlap_guard_rejects_a_second_cohort_with_exit_4(tmp_path):
     fd = os.open(lock, os.O_CREAT | os.O_RDWR)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        r = subprocess.run([BASH, str(RUNNER)], env=env, capture_output=True,
-                           text=True, timeout=60, check=False)
+        r = subprocess.run(
+            [BASH, str(RUNNER)], env=env, capture_output=True, text=True, timeout=60, check=False
+        )
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
@@ -167,8 +169,9 @@ def test_overlap_guard_rejects_a_second_cohort_with_exit_4(tmp_path):
 
 def test_overlap_guard_passes_a_free_target_and_stops_at_sdk_check(tmp_path):
     env, _ = _runner_env(tmp_path)
-    r = subprocess.run([BASH, str(RUNNER)], env=env, capture_output=True,
-                       text=True, timeout=60, check=False)
+    r = subprocess.run(
+        [BASH, str(RUNNER)], env=env, capture_output=True, text=True, timeout=60, check=False
+    )
 
     # No holder: the flock gate must let the runner through (never exit 4).
     # With dotnet absent from PATH it then fails at its own named SDK check.
@@ -207,7 +210,8 @@ def _busy_port_env(tmp_path: Path, out: Path) -> dict[str, str]:
         "import os, sys\n"
         "if '8084' in os.environ.get('BENCH_ADMIN_PORT', ''):\n"
         "    sys.stdout.write('tcp LISTEN 0 128 127.0.0.1:8084 0.0.0.0:*\\n')\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     ss.chmod(0o755)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
     env["BENCH_ADMIN_PORT"] = "8084"
@@ -221,8 +225,14 @@ def test_bench_refuses_to_reuse_a_measured_lap(tmp_path):
     evidence = out / "bench-stock.md"
     evidence.write_text("committed lap report\n", encoding="utf-8")
 
-    r = subprocess.run([BASH, str(BENCH), "--lap", "1"], env=_bench_env(out),
-                       capture_output=True, text=True, timeout=60, check=False)
+    r = subprocess.run(
+        [BASH, str(BENCH), "--lap", "1"],
+        env=_bench_env(out),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
 
     # Refuse, loudly, before the save or the APM dir is touched: a rerun that
     # reused them would measure the previous lap's world.
@@ -241,9 +251,14 @@ def test_bench_force_replaces_the_lap_rather_than_merging_into_it(tmp_path):
     stale = out / "bench" / "stats.json"
     stale.write_text("{}", encoding="utf-8")
 
-    r = subprocess.run([BASH, str(BENCH), "--lap", "1"],
-                       env=_busy_port_env(tmp_path, out),
-                       capture_output=True, text=True, timeout=60, check=False)
+    r = subprocess.run(
+        [BASH, str(BENCH), "--lap", "1"],
+        env=_busy_port_env(tmp_path, out),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
 
     # With the force flag the lap converges to an empty dir, so the run starts
     # from a fresh save and cannot inherit the stale APM session dir.
@@ -273,8 +288,15 @@ def test_sut_zdtd_refuses_to_wipe_a_path_that_is_not_a_world_dir(tmp_path):
     for world in ("   ", "/", "world", "/world", "./world"):
         env = os.environ.copy()
         env["RE_SUT_WORLD"] = world
-        r = subprocess.run([BASH, str(SUT_ZDTD)], env=env, cwd=str(tmp_path),
-                           capture_output=True, text=True, timeout=60, check=False)
+        r = subprocess.run(
+            [BASH, str(SUT_ZDTD)],
+            env=env,
+            cwd=str(tmp_path),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
         assert r.returncode == 2, (world, r.stdout, r.stderr)
         assert "refusing to wipe" in r.stderr, (world, r.stderr)
         # Refused before the Zig/repo/game-install checks, so the path never
@@ -287,9 +309,15 @@ def test_sut_zdtd_refuses_to_wipe_a_path_that_is_not_a_world_dir(tmp_path):
 def test_bench_refuses_to_wipe_a_path_that_is_not_a_lap_dir(tmp_path):
     for out in ("   ", "/", "lap1", "/lap1", "./lap1"):
         env = _bench_env(out, "1")
-        r = subprocess.run([BASH, str(BENCH), "--lap", "1"], env=env,
-                           cwd=str(tmp_path), capture_output=True, text=True,
-                           timeout=60, check=False)
+        r = subprocess.run(
+            [BASH, str(BENCH), "--lap", "1"],
+            env=env,
+            cwd=str(tmp_path),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
         assert r.returncode == 2, (out, r.stdout, r.stderr)
         assert "refusing to wipe" in r.stderr, (out, r.stderr)
         # Refused before the pre-flight, so no dedicated was booted.
@@ -334,8 +362,7 @@ def test_runlock_refuses_a_second_holder_then_frees_on_release(tmp_path, monkeyp
     os.close(again)
 
 
-def test_runlock_unopenable_lock_is_not_reported_as_contention(tmp_path, monkeypatch,
-                                                              capsys):
+def test_runlock_unopenable_lock_is_not_reported_as_contention(tmp_path, monkeypatch, capsys):
     """An unopenable lock file is an environment fault, not another run.
 
     Reporting it as contention tells the operator to wait for a run that is
@@ -374,8 +401,7 @@ def test_bloodmoon_profile_refuses_an_overlapping_run(tmp_path, monkeypatch):
     holder = runlock.acquire("127.0.0.1", bloodmoon_profile.GAME_PORT)
     assert holder is not None
     started: list[bool] = []
-    monkeypatch.setattr(bloodmoon_profile, "start_server",
-                        lambda: started.append(True))
+    monkeypatch.setattr(bloodmoon_profile, "start_server", lambda: started.append(True))
     try:
         with pytest.raises(SystemExit) as exc:
             bloodmoon_profile.main()
@@ -385,8 +411,7 @@ def test_bloodmoon_profile_refuses_an_overlapping_run(tmp_path, monkeypatch):
     assert started == [], "the boot must not run while another profile holds the target"
 
 
-def test_bloodmoon_profile_nested_runner_is_exempt_from_the_shell_guard(tmp_path,
-                                                                       monkeypatch):
+def test_bloodmoon_profile_nested_runner_is_exempt_from_the_shell_guard(tmp_path, monkeypatch):
     """The profile holds the lock for the whole run and starts the only cohort
     itself, so the run_loadgen.sh it launches must be told the overlap is
     deliberate. Without the opt-out the nested runner reads its own parent's
@@ -412,8 +437,7 @@ def test_bloodmoon_profile_nested_runner_is_exempt_from_the_shell_guard(tmp_path
     assert seen["LOADGEN_COUNT"] == "2"
 
 
-def test_bloodmoon_profile_boot_is_exempt_from_the_boot_scripts_own_lock(
-        tmp_path, monkeypatch):
+def test_bloodmoon_profile_boot_is_exempt_from_the_boot_scripts_own_lock(tmp_path, monkeypatch):
     """start_dedicated_prefab.sh now takes the same run lock before its
     pkill. The profile holds that lock for its whole run and boots the server
     itself, so without the opt-out the boot reads its own parent's lock and
@@ -467,8 +491,9 @@ def test_boot_refuses_a_second_run_while_another_holds_the_target(tmp_path):
     fd = os.open(xdg / f"7dtd-loadgen-{BOOT_LOCK_TAG}.lock", os.O_CREAT | os.O_RDWR)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        r = subprocess.run([BASH, str(BOOT)], env=env, capture_output=True,
-                           text=True, timeout=60, check=False)
+        r = subprocess.run(
+            [BASH, str(BOOT)], env=env, capture_output=True, text=True, timeout=60, check=False
+        )
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
@@ -483,8 +508,14 @@ def test_boot_refuses_a_second_run_while_another_holds_the_target(tmp_path):
 def test_boot_lets_a_free_target_through_and_stops_at_its_own_checks(tmp_path):
     xdg = tmp_path / "xdg"
     xdg.mkdir()
-    r = subprocess.run([BASH, str(BOOT)], env=_boot_env(tmp_path, xdg),
-                       capture_output=True, text=True, timeout=60, check=False)
+    r = subprocess.run(
+        [BASH, str(BOOT)],
+        env=_boot_env(tmp_path, xdg),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     # No holder: the guard must not fire, or no run could ever start. The run
     # then fails on its own named missing-renderer check.
     assert r.returncode != 4, (r.stdout, r.stderr)
@@ -503,8 +534,9 @@ def test_boot_honors_the_documented_overlap_opt_out(tmp_path):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         env["LOADGEN_ALLOW_OVERLAP"] = "1"
-        r = subprocess.run([BASH, str(BOOT)], env=env, capture_output=True,
-                           text=True, timeout=60, check=False)
+        r = subprocess.run(
+            [BASH, str(BOOT)], env=env, capture_output=True, text=True, timeout=60, check=False
+        )
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
@@ -521,7 +553,8 @@ def test_boot_lock_tag_matches_the_runners(tmp_path, monkeypatch):
     text = BOOT.read_text(encoding="utf-8")
     # ServerPort 26900 in the template; bots join ServerPort + 2.
     assert 'name="ServerPort" value="26900"' in (
-        ROOT / "scripts" / "serverconfig_loadgen.xml").read_text(encoding="utf-8")
+        ROOT / "scripts" / "serverconfig_loadgen.xml"
+    ).read_text(encoding="utf-8")
     assert "JOIN_PORT=$((JOIN_PORT + 2))" in text
 
 
@@ -545,26 +578,48 @@ def _side(scenario: Path, sut: str, run_id: str) -> None:
     including the meta block sut_report.py reads the runId from."""
     d = scenario / sut
     d.mkdir(parents=True, exist_ok=True)
-    (d / "surface.json").write_text(json.dumps({
-        "sut": sut,
-        "meta": {"scenario": scenario.name, "sut": sut, "runId": run_id,
-                 "startedAt": "2026-09-28T00:00:00Z",
-                 "loadgen": {"git": "abc1234", "dirtyFiles": 0},
-                 "zdtd": {"git": "def5678", "dirtyFiles": 0}},
-        "join": {"pass": 1, "fail": 0,
-                 "firstPass": "PASS joined", "lastPass": "PASS joined"},
-        "telnet": {"entities": {"count": 1, "alive": 1, "dead": 0, "types": {}},
-                   "players": {"count": 1}, "banner": {}, "gamestats": {},
-                   "clockRateGameMinPerRealSec": 0.4, "unknownCommands": []},
-        "log": {"severity": {"INF": 2}},
-        "saves": {"count": 1, "totalBytes": 10, "files": {"a": 10}},
-    }), encoding="utf-8")
+    (d / "surface.json").write_text(
+        json.dumps(
+            {
+                "sut": sut,
+                "meta": {
+                    "scenario": scenario.name,
+                    "sut": sut,
+                    "runId": run_id,
+                    "startedAt": "2026-09-28T00:00:00Z",
+                    "loadgen": {"git": "abc1234", "dirtyFiles": 0},
+                    "zdtd": {"git": "def5678", "dirtyFiles": 0},
+                },
+                "join": {
+                    "pass": 1,
+                    "fail": 0,
+                    "firstPass": "PASS joined",
+                    "lastPass": "PASS joined",
+                },
+                "telnet": {
+                    "entities": {"count": 1, "alive": 1, "dead": 0, "types": {}},
+                    "players": {"count": 1},
+                    "banner": {},
+                    "gamestats": {},
+                    "clockRateGameMinPerRealSec": 0.4,
+                    "unknownCommands": [],
+                },
+                "log": {"severity": {"INF": 2}},
+                "saves": {"count": 1, "totalBytes": 10, "files": {"a": 10}},
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 def _report(scenario: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(ROOT / "tools" / "sut_report.py"), str(scenario)],
-        capture_output=True, text=True, timeout=60, check=False)
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
 
 
 def test_compare_sut_always_regenerates_the_report():
@@ -573,7 +628,8 @@ def test_compare_sut_always_regenerates_the_report():
     text = COMPARE_SUT.read_text(encoding="utf-8")
     assert 'SUTS" == "stock zdtd"' not in text, (
         "compare_sut.sh must regenerate the report on every run, not only when "
-        "both sides were requested")
+        "both sides were requested"
+    )
     assert "sut_report.py" in text
 
 
@@ -621,12 +677,23 @@ def test_consolidated_report_classes_a_stale_pair_as_stale(tmp_path):
     (out / "join-probe").mkdir(parents=True)
     for name in ("diff.json", "REPORT.md"):
         (out / "join-probe" / name).write_text(
-            (scenario / name).read_text(encoding="utf-8"), encoding="utf-8")
+            (scenario / name).read_text(encoding="utf-8"), encoding="utf-8"
+        )
 
     r = subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "consolidated_report.py"),
-         "--playtest-root", str(tmp_path / "no-playtest"), "--out", str(out)],
-        capture_output=True, text=True, timeout=60, check=False)
+        [
+            sys.executable,
+            str(ROOT / "tools" / "consolidated_report.py"),
+            "--playtest-root",
+            str(tmp_path / "no-playtest"),
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     assert r.returncode == 0, r.stderr
     rows = json.loads((out / "CONSOLIDATED.json").read_text(encoding="utf-8"))
     assert [row["verdict"] for row in rows] == ["STALE"]

@@ -16,6 +16,7 @@ Env:
   SKIP_SERVER_START=1 to reuse a running dedicated server (then the script
   only kills/restarts it via the pid from `ss`).
 """
+
 from __future__ import annotations
 
 import argparse
@@ -71,12 +72,18 @@ def _listening(port: int, proto: str) -> bool:
     """
     try:
         out = subprocess.run(
-            ["ss", f"-{proto}ln"], capture_output=True,
-            text=True, encoding="utf-8", errors="replace", check=False
+            ["ss", f"-{proto}ln"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
         ).stdout
     except OSError as e:
-        print(f"[reconnect] cannot list {proto} ports via ss: {e}; "
-              "treating the port as still bound", file=sys.stderr)
+        print(
+            f"[reconnect] cannot list {proto} ports via ss: {e}; treating the port as still bound",
+            file=sys.stderr,
+        )
         return True
     return any(f":{port} " in line for line in out.splitlines())
 
@@ -104,8 +111,12 @@ def server_pid() -> int | None:
     for port, proto in ((TELNET_PORT, "t"), (GAME_PORT, "u")):
         try:
             out = subprocess.run(
-                ["ss", f"-{proto}lnp"], capture_output=True,
-                text=True, encoding="utf-8", errors="replace", check=False
+                ["ss", f"-{proto}lnp"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
             ).stdout
         except OSError as e:
             raise ServerPidLookupFailed(f"ss -{proto}lnp failed: {e}") from e
@@ -114,7 +125,8 @@ def server_pid() -> int | None:
                 pid = line.split("pid=")[1].split(",")[0]
                 if not pid.isdigit():
                     raise ServerPidLookupFailed(
-                        f"ss reported a non-numeric pid {pid!r} for port {port}")
+                        f"ss reported a non-numeric pid {pid!r} for port {port}"
+                    )
                 return int(pid)
     return None
 
@@ -145,11 +157,15 @@ def start_server(players: int) -> None:
         RE_GAME_NAME=f"ReconnectStd_{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}",
         RE_SERVER_MAX_PLAYERS=str(max(players, 16)),
     )
-    _SERVER_STARTS.append(subprocess.Popen(
-        ["bash", str(ROOT / "scripts/start_dedicated_navezgane.sh")],
-        cwd=ROOT, env=env,
-        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
-    ))
+    _SERVER_STARTS.append(
+        subprocess.Popen(
+            ["bash", str(ROOT / "scripts/start_dedicated_navezgane.sh")],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+        )
+    )
 
 
 def reap_server_starts() -> None:
@@ -182,8 +198,10 @@ def stop_server() -> None:
     except ServerPidLookupFailed as e:
         # Teardown still has to report; a server that outlives the run is the
         # expensive miss here, so say the stop did not happen.
-        print(f"[reconnect] teardown: cannot look up the server pid ({e}); "
-              "it may still be running", file=sys.stderr)
+        print(
+            f"[reconnect] teardown: cannot look up the server pid ({e}); it may still be running",
+            file=sys.stderr,
+        )
         return
     finally:
         reap_server_starts()
@@ -202,13 +220,15 @@ def stop_server() -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--players", type=int, default=8,
-                    help="cohort size (default: %(default)s)")
-    ap.add_argument("--hold-before-kill", type=float, default=40.0,
-                    help="seconds of walking before kill")
-    ap.add_argument("--hold-after-restart", type=float, default=30.0,
-                    help="seconds to observe rejoins")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--players", type=int, default=8, help="cohort size (default: %(default)s)")
+    ap.add_argument(
+        "--hold-before-kill", type=float, default=40.0, help="seconds of walking before kill"
+    )
+    ap.add_argument(
+        "--hold-after-restart", type=float, default=30.0, help="seconds to observe rejoins"
+    )
     args = ap.parse_args()
 
     skip_start = env_bool("SKIP_SERVER_START")
@@ -233,14 +253,33 @@ def main() -> int:
         log_path = ROOT / "server" / "logs" / f"reconnect_{stamp}.out"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         cmd = [
-            "dotnet", str(exe),
-            "--join", "--count", str(args.players), "--concurrency", str(args.players),
-            "--mode", "wander", "--respawn", "--max-lives", "0",
-            "--timeout", str(int(args.hold_before_kill + args.hold_after_restart + 120) * 1000),
-            "--pace-ms", "40", "--no-spawn-zombies", "--ramp-ms", "2500",
-            "--min-pass-rate", "0.5",  # tolerate the kill gap; rejoins count as passes
-            "--log", str(log_path),
-            "--host", "127.0.0.1", "--port", str(GAME_PORT + 2),
+            "dotnet",
+            str(exe),
+            "--join",
+            "--count",
+            str(args.players),
+            "--concurrency",
+            str(args.players),
+            "--mode",
+            "wander",
+            "--respawn",
+            "--max-lives",
+            "0",
+            "--timeout",
+            str(int(args.hold_before_kill + args.hold_after_restart + 120) * 1000),
+            "--pace-ms",
+            "40",
+            "--no-spawn-zombies",
+            "--ramp-ms",
+            "2500",
+            "--min-pass-rate",
+            "0.5",  # tolerate the kill gap; rejoins count as passes
+            "--log",
+            str(log_path),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(GAME_PORT + 2),
         ]
         with log_path.open("w", encoding="utf-8", newline="\n") as fh:
             proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT)
@@ -260,8 +299,7 @@ def main() -> int:
 
             # Observe rejoins for the hold window.
             time.sleep(args.hold_after_restart)
-        out = (log_path.read_text(encoding="utf-8", errors="replace")
-               if log_path.exists() else "")
+        out = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
         joins = out.count("STAGE Joined")
         rejoin_lines = [ln for ln in out.splitlines() if "REJOIN" in ln]
         joined_lines = [ln for ln in out.splitlines() if "JOINED entity=" in ln]
@@ -270,8 +308,10 @@ def main() -> int:
         # one bot in the world ("JOINED entity="; "PASS joined" is the
         # session-end summary, written only at disconnect).
         ok = joins >= 1 and len(rejoin_lines) >= 1 and len(joined_lines) >= 1
-        print(f"[reconnect] joins={joins} rejoin events={len(rejoin_lines)} "
-              f"joined={len(joined_lines)} log={log_path.name}")
+        print(
+            f"[reconnect] joins={joins} rejoin events={len(rejoin_lines)} "
+            f"joined={len(joined_lines)} log={log_path.name}"
+        )
         print(f"[reconnect] {'PASS' if ok else 'FAIL'}: bots rejoined after server restart")
         return 0 if ok else 1
     finally:

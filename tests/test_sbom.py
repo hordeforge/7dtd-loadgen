@@ -132,7 +132,7 @@ def test_declared_but_unresolved_client_package_is_still_listed(tmp_path, monkey
         "  <PropertyGroup>\n"
         "    <OutputType>Exe</OutputType>\n"
         "  </PropertyGroup>\n"
-        '  <ItemGroup>\n'
+        "  <ItemGroup>\n"
         '    <PackageReference Include="Ghost.Wire" Version="[9.9.9]" />\n'
         "  </ItemGroup>\n"
         "</Project>\n",
@@ -155,7 +155,7 @@ def test_a_floating_client_pin_fails_loud(tmp_path, monkeypatch):
         "  <PropertyGroup>\n"
         "    <OutputType>Exe</OutputType>\n"
         "  </PropertyGroup>\n"
-        '  <ItemGroup>\n'
+        "  <ItemGroup>\n"
         '    <PackageReference Include="Ghost.Wire" Version="9.9.9" />\n'
         "  </ItemGroup>\n"
         "</Project>\n",
@@ -168,8 +168,8 @@ def test_a_floating_client_pin_fails_loud(tmp_path, monkeypatch):
 
 def test_render_is_deterministic(tmp_path):
     """Same locks, same bytes: a re-run that diffs is noise in a release."""
-    first = (tmp_path / "a.json")
-    second = (tmp_path / "b.json")
+    first = tmp_path / "a.json"
+    second = tmp_path / "b.json"
     for out in (first, second):
         r = subprocess.run(
             [sys.executable, str(TOOL), "--output", str(out)],

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Render the line-coverage badge SVG from a Cobertura XML report."""
+
 from __future__ import annotations
 
 import sys
