@@ -26,16 +26,12 @@
       <Private>true</Private>
     </Reference>
   </ItemGroup>
-  <!-- Fallback only (CI / no game install). Stay on the 1.x line the
-       dedicated server bundles; LiteNetLib 2.x changes wire/API behavior and
-       would diverge from the protocol the bots emulate. 1.3.5 is the latest
-       1.x release and adds an incoming-fragments limit when parsing
-       untrusted server packets. The bracket range is an exact pin: a bare
-       Version="1.3.5" is a minimum range in NuGet, so restore would float
-       to any later 1.x published after the pin; and this project has no
-       packages.lock.json (the game-DLL branch above makes one
-       machine-dependent), so restore would otherwise take the newest 1.x
-       published since. -->
+  <!-- Fallback only (CI / no game install). The dedicated server bundles a 1.x
+       LiteNetLib, and bots built with a 2.x fallback could not join a stock
+       V3.4.0 server (README.md), so a live join needs GameDir. The bracket
+       range is an exact pin: a bare version is a minimum in NuGet, and this
+       project has no packages.lock.json (the game-DLL branch above makes one
+       machine-dependent), so restore would float. -->
   <ItemGroup Condition="!Exists('$(GameManaged)/LiteNetLib.dll')">
     <PackageReference Include="LiteNetLib" Version="[2.1.6]" />
   </ItemGroup>
