@@ -18,9 +18,14 @@ SCRIPT = ROOT / "scripts" / "compare_sut.sh"
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(SCRIPT), *args], cwd=str(ROOT),
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=60, check=False,
+        ["bash", str(SCRIPT), *args],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
     )
 
 
@@ -28,9 +33,15 @@ def _run_env(env_overrides: dict[str, str], *args: str) -> subprocess.CompletedP
     env = os.environ.copy()
     env.update(env_overrides)
     return subprocess.run(
-        ["bash", str(SCRIPT), *args], cwd=str(ROOT), env=env,
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=60, check=False,
+        ["bash", str(SCRIPT), *args],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
     )
 
 

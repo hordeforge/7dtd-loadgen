@@ -25,8 +25,13 @@ def _run(password: str | None) -> subprocess.CompletedProcess[str]:
         env["RE_ADMIN_WEB_PASSWORD"] = password
     return subprocess.run(
         [sys.executable, str(TOOL)],
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=30, check=False, env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+        env=env,
     )
 
 

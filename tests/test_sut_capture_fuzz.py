@@ -70,15 +70,25 @@ def _mutate(rng: random.Random) -> str:
     seed = rng.choice(SEEDS)
     lines = [seed]
     for _ in range(rng.randrange(0, 12)):
-        lines.append(rng.choice(SEEDS) if rng.random() < 0.5 else "".join(
-            rng.choice(POOL) for _ in range(rng.randrange(0, 60))))
+        lines.append(
+            rng.choice(SEEDS)
+            if rng.random() < 0.5
+            else "".join(rng.choice(POOL) for _ in range(rng.randrange(0, 60)))
+        )
     return "\n".join(lines) * rng.randrange(1, 4)
 
 
 def _assert_invariants(snap: dict[str, Any] | None) -> None:
-    assert snap is None or set(snap) >= {"day", "banner", "entities", "players",
-                                         "gamestats", "clockRateGameMinPerRealSec",
-                                         "reportedTotal", "unknownCommands"}
+    assert snap is None or set(snap) >= {
+        "day",
+        "banner",
+        "entities",
+        "players",
+        "gamestats",
+        "clockRateGameMinPerRealSec",
+        "reportedTotal",
+        "unknownCommands",
+    }
     if snap is None:
         return
     if snap["day"] is not None:
@@ -118,8 +128,9 @@ def test_huge_transcript_scan_stays_linear(tmp_path: Path) -> None:
     # A single enormous line is the shape that makes anchored regexes walk the
     # whole remainder per start position. The banner and row scans must stay
     # proportional to the transcript, not its length squared.
-    hostile = ("Server IP: " + "x" * (2 * 1024 * 1024) + "\n"
-               + ("filler line with no rows\n" * 40_000))
+    hostile = (
+        "Server IP: " + "x" * (2 * 1024 * 1024) + "\n" + ("filler line with no rows\n" * 40_000)
+    )
     run_dir = _write_transcript(tmp_path, hostile)
     assert len(hostile) > MAX_TRANSCRIPT_BYTES // 2
 
@@ -166,16 +177,23 @@ def test_mixed_offset_markers_cost_the_rate_axis_not_the_capture(tmp_path: Path)
     the same unparseable-stamp class as a malformed date: it must drop the
     clock-rate axis, not abort telnet_snapshot and take the entity, player and
     gamestats axes with it."""
-    text = "\n".join([
-        "# ts=2026-08-12T00:00:04Z cmd=gettime",
-        "Day 42, 13:37",
-        "# ts=2026-08-12T00:01:04 cmd=gettime",
-        "Day 42, 13:38",
-        ("  1. id=171, name=zombieBoe, pos=10, 20, 30, lifetime=00:01:02, "
-         "remote=127.0.0.1:26900, dead=False"),
-        "Total of 3 in the game",
-        "GameStat.FPS = 60",
-    ]) + "\n"
+    text = (
+        "\n".join(
+            [
+                "# ts=2026-08-12T00:00:04Z cmd=gettime",
+                "Day 42, 13:37",
+                "# ts=2026-08-12T00:01:04 cmd=gettime",
+                "Day 42, 13:38",
+                (
+                    "  1. id=171, name=zombieBoe, pos=10, 20, 30, lifetime=00:01:02, "
+                    "remote=127.0.0.1:26900, dead=False"
+                ),
+                "Total of 3 in the game",
+                "GameStat.FPS = 60",
+            ]
+        )
+        + "\n"
+    )
     snap = sut_capture.telnet_snapshot(str(_write_transcript(tmp_path, text)))
 
     assert snap is not None
@@ -198,16 +216,23 @@ def test_zone_less_markers_cost_the_rate_axis_not_the_capture(tmp_path: Path) ->
     no rate, and the rest of the capture still stands.
     """
     rows = ["Day 42, 13:37", "Day 42, 13:38"]
-    text = "\n".join([
-        "# ts=2026-10-25T02:30:00 cmd=gettime",
-        rows[0],
-        "# ts=2026-10-25T02:45:00 cmd=gettime",
-        rows[1],
-        ("  1. id=171, name=zombieBoe, pos=10, 20, 30, lifetime=00:01:02, "
-         "remote=127.0.0.1:26900, dead=False"),
-        "Total of 3 in the game",
-        "GameStat.FPS = 60",
-    ]) + "\n"
+    text = (
+        "\n".join(
+            [
+                "# ts=2026-10-25T02:30:00 cmd=gettime",
+                rows[0],
+                "# ts=2026-10-25T02:45:00 cmd=gettime",
+                rows[1],
+                (
+                    "  1. id=171, name=zombieBoe, pos=10, 20, 30, lifetime=00:01:02, "
+                    "remote=127.0.0.1:26900, dead=False"
+                ),
+                "Total of 3 in the game",
+                "GameStat.FPS = 60",
+            ]
+        )
+        + "\n"
+    )
     snap = sut_capture.telnet_snapshot(str(_write_transcript(tmp_path, text)))
 
     assert snap is not None
@@ -250,8 +275,23 @@ APM_SEED: dict = {
 # Wrong types, non-finite floats json.loads accepts, and strings carrying the
 # characters that break a markdown cell.
 HOSTILE: list = [
-    None, True, False, 0, -1, 1.5, float("nan"), float("inf"),
-    "", "n/a", "a | b", "line\nbreak", "日", [], [1, 2], {}, {"k": [1]},
+    None,
+    True,
+    False,
+    0,
+    -1,
+    1.5,
+    float("nan"),
+    float("inf"),
+    "",
+    "n/a",
+    "a | b",
+    "line\nbreak",
+    "日",
+    [],
+    [1, 2],
+    {},
+    {"k": [1]},
 ]
 
 
@@ -259,8 +299,7 @@ def _apm_run_dir(tmp_path: Path, payload: object) -> Path:
     run_dir = tmp_path / "apm-run"
     session = run_dir / "apm" / "session_1"
     session.mkdir(parents=True, exist_ok=True)
-    (session / "summary.json").write_text(json.dumps(payload, allow_nan=True),
-                                          encoding="utf-8")
+    (session / "summary.json").write_text(json.dumps(payload, allow_nan=True), encoding="utf-8")
     return run_dir
 
 
@@ -291,8 +330,9 @@ def _assert_apm_snapshot(snapshot: dict | None) -> None:
         assert len(verdict) <= 80
     for key in ("gcAllocMBPerSec", "gcFullCollections"):
         value = snapshot.get(key)
-        assert value is None or (isinstance(value, float) and math.isfinite(value)), \
+        assert value is None or (isinstance(value, float) and math.isfinite(value)), (
             f"{key} is not a renderable number: {value!r}"
+        )
     # Both become keys in the surface JSON, so a non-string one is not a name.
     for name in snapshot.get("layers", {}):
         assert isinstance(name, str) and name

@@ -62,8 +62,10 @@ def load(run_dir):
         print(f"WARN: unreadable {p}; treating side as missing: {e}", file=sys.stderr)
         return None
     if not isinstance(doc, dict):
-        print(f"WARN: {p} is a JSON {type(doc).__name__}, not an object; "
-              "treating side as missing", file=sys.stderr)
+        print(
+            f"WARN: {p} is a JSON {type(doc).__name__}, not an object; treating side as missing",
+            file=sys.stderr,
+        )
         return None
     return doc
 
@@ -111,10 +113,12 @@ def _oneline(text):
     can read."""
     plain = ANSI_ESCAPE.sub("", str(text))
     # A line break between two words keeps a space; the rest of the controls go.
-    return " ".join("".join(
-        ch if ch.isprintable() or ch == " " else (" " if ch in "\t\n\v\f\r" else "")
-        for ch in plain
-    ).split())
+    return " ".join(
+        "".join(
+            ch if ch.isprintable() or ch == " " else (" " if ch in "\t\n\v\f\r" else "")
+            for ch in plain
+        ).split()
+    )
 
 
 def cell(value, limit=None):
@@ -124,7 +128,7 @@ def cell(value, limit=None):
     it is applied after the escaping so a cut cannot land inside the escape."""
     text = _oneline(value).translate(CELL_ESCAPES)
     if limit is not None and len(text) > limit:
-        text = text[:limit - 1] + "…"
+        text = text[: limit - 1] + "…"
     return text
 
 
@@ -137,7 +141,7 @@ def code(value, limit=None):
     close its own span early."""
     text = _oneline(value).replace("&", "&amp;").replace("|", "&#124;")
     if limit is not None and len(text) > limit:
-        text = text[:limit - 1] + "…"
+        text = text[: limit - 1] + "…"
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * (longest + 1)
     pad = " " if text.startswith("`") or text.endswith("`") else ""
@@ -169,15 +173,15 @@ def write_outputs(out_dir, report, payload):
         print(f"ERROR: scenario directory {out_dir} does not exist", file=sys.stderr)
         return 1
     try:
-        with open(os.path.join(out_dir, "REPORT.md"), "w",
-                  encoding="utf-8", newline="\n") as fh:
+        with open(os.path.join(out_dir, "REPORT.md"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(report)
-        with open(os.path.join(out_dir, "diff.json"), "w",
-                  encoding="utf-8", newline="\n") as fh:
+        with open(os.path.join(out_dir, "diff.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump(payload, fh, indent=1, sort_keys=True)
     except OSError as e:
-        print(f"ERROR: cannot write report into {out_dir}: "
-              f"{e.__class__.__name__}: {e}", file=sys.stderr)
+        print(
+            f"ERROR: cannot write report into {out_dir}: {e.__class__.__name__}: {e}",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
@@ -220,20 +224,35 @@ def main():
         sid, zid = stale_invocations
         lines.append("## Status: NOT COMPARED\n")
         lines.append(f"- stock ran under invocation `{sid}`, zdtd under `{zid}`")
-        lines.append("- Both sides hold evidence, but not from the same run: a "
-                     "one-sided rerun replaced one of them. Diffing the pair "
-                     "would compare servers measured at different times, so no "
-                     "axis is scored here.")
-        lines.append(f"- re-run both sides together to compare them: "
-                     f"`./scripts/compare_sut.sh --scenario {scenario} --sut all`\n")
+        lines.append(
+            "- Both sides hold evidence, but not from the same run: a "
+            "one-sided rerun replaced one of them. Diffing the pair "
+            "would compare servers measured at different times, so no "
+            "axis is scored here."
+        )
+        lines.append(
+            f"- re-run both sides together to compare them: "
+            f"`./scripts/compare_sut.sh --scenario {scenario} --sut all`\n"
+        )
         report = "\n".join(lines) + "\n"
-        rc = write_outputs(out_dir, report,
-                           {"schema": DIFF_SCHEMA, "scenario": scenario,
-                            "compared": False, "stale": True,
-                            "ran": ["stock", "zdtd"],
-                            "runIds": {"stock": sid, "zdtd": zid},
-                            "findings": [(f"sides are from different invocations "
-                                          f"(stock={sid}, zdtd={zid}); re-run --sut all")]})
+        rc = write_outputs(
+            out_dir,
+            report,
+            {
+                "schema": DIFF_SCHEMA,
+                "scenario": scenario,
+                "compared": False,
+                "stale": True,
+                "ran": ["stock", "zdtd"],
+                "runIds": {"stock": sid, "zdtd": zid},
+                "findings": [
+                    (
+                        f"sides are from different invocations "
+                        f"(stock={sid}, zdtd={zid}); re-run --sut all"
+                    )
+                ],
+            },
+        )
         if rc:
             return rc
         # The report document is the tool's output, whichever verdict it
@@ -261,12 +280,14 @@ def main():
             ran = m.get("startedAt")
             ended = m.get("endedAt")
             when = f"{ran} -> {ended}" if ended else str(ran)
-            lines.append(f"- {side}: ran {when} | "
-                         f"loadgen {as_dict(m.get('loadgen')).get('git', '?')}{lg_dirty} | "
-                         f"zdtd {as_dict(m.get('zdtd')).get('git', '?')}{zl_dirty} | "
-                         f"client count={as_dict(m.get('client')).get('count', '?')} "
-                         f"actions={as_dict(m.get('client')).get('actions', '?')} "
-                         f"timeout={as_dict(m.get('client')).get('timeoutMs', '?')}ms")
+            lines.append(
+                f"- {side}: ran {when} | "
+                f"loadgen {as_dict(m.get('loadgen')).get('git', '?')}{lg_dirty} | "
+                f"zdtd {as_dict(m.get('zdtd')).get('git', '?')}{zl_dirty} | "
+                f"client count={as_dict(m.get('client')).get('count', '?')} "
+                f"actions={as_dict(m.get('client')).get('actions', '?')} "
+                f"timeout={as_dict(m.get('client')).get('timeoutMs', '?')}ms"
+            )
     lines.append("")
 
     if stock is None or zdtd is None:
@@ -274,9 +295,11 @@ def main():
         lines.append("## Status: NOT COMPARED\n")
         lines.append(f"- ran on: **{ran}**")
         lines.append(f"- missing: **{'zdtd' if ran == 'stock' else 'stock'}**")
-        lines.append("- A scenario is only reported as compared when both servers"
-                     " ran the same client scenario. Missing capability or a"
-                     " failed boot is recorded here, not faked.")
+        lines.append(
+            "- A scenario is only reported as compared when both servers"
+            " ran the same client scenario. Missing capability or a"
+            " failed boot is recorded here, not faked."
+        )
         if stock:
             join = as_dict(stock.get("join"))
             lines.append(f"- join: {join.get('pass')} PASS / {join.get('fail')} FAIL")
@@ -284,10 +307,17 @@ def main():
             join = as_dict(zdtd.get("join"))
             lines.append(f"- join: {join.get('pass')} PASS / {join.get('fail')} FAIL")
         rc = write_outputs(
-            out_dir, "\n".join(lines) + "\n",
-            {"schema": DIFF_SCHEMA, "scenario": scenario, "compared": False,
-             "ran": [ran], "missing": ["zdtd" if ran == "stock" else "stock"],
-             "findings": []})
+            out_dir,
+            "\n".join(lines) + "\n",
+            {
+                "schema": DIFF_SCHEMA,
+                "scenario": scenario,
+                "compared": False,
+                "ran": [ran],
+                "missing": ["zdtd" if ran == "stock" else "stock"],
+                "findings": [],
+            },
+        )
         if rc:
             return rc
         print("\n".join(lines) + "\n")
@@ -305,14 +335,13 @@ def main():
     lines.append(f"| PASS joined | {sj.get('pass')} | {zj.get('pass')} |")
     lines.append(f"| FAIL | {sj.get('fail')} | {zj.get('fail')} |")
     if sj.get("pass") and zj.get("pass"):
-        lines.append(f"| first pass | {code(sj.get('firstPass'), 64)} | "
-                     f"{code(zj.get('firstPass'), 64)} |")
+        lines.append(
+            f"| first pass | {code(sj.get('firstPass'), 64)} | {code(zj.get('firstPass'), 64)} |"
+        )
     if sj.get("pass", 0) != zj.get("pass", 0):
-        findings.append(f"join: PASS count differs (stock={sj.get('pass')} "
-                        f"zdtd={zj.get('pass')})")
+        findings.append(f"join: PASS count differs (stock={sj.get('pass')} zdtd={zj.get('pass')})")
     if sj.get("fail", 0) != zj.get("fail", 0):
-        findings.append(f"join: FAIL count differs (stock={sj.get('fail')} "
-                        f"zdtd={zj.get('fail')})")
+        findings.append(f"join: FAIL count differs (stock={sj.get('fail')} zdtd={zj.get('fail')})")
     if sj.get("pass", 0) == 0:
         findings.append("join: stock had zero PASS joins")
     if zj.get("pass", 0) == 0:
@@ -336,28 +365,33 @@ def main():
     if "exec" in sl:
         lines.append(f"| telnet commands | {sl.get('exec', 0)} | n/a |")
     if sl.get("telnetCloseErrors"):
-        lines.append(f"- stock: {sl['telnetCloseErrors']} telnet-close IOExceptions "
-                     f"(harness snapshot sessions; excluded from the ERR count)")
+        lines.append(
+            f"- stock: {sl['telnetCloseErrors']} telnet-close IOExceptions "
+            f"(harness snapshot sessions; excluded from the ERR count)"
+        )
     for side, sev in (("stock", ssev), ("zdtd", zsev)):
         if sev.get("ERR", 0) or sev.get("EXC", 0):
-            lines.append(f"- {side} ERR/EXC lines: ERR={sev.get('ERR', 0)} "
-                         f"EXC={sev.get('EXC', 0)}")
+            lines.append(f"- {side} ERR/EXC lines: ERR={sev.get('ERR', 0)} EXC={sev.get('EXC', 0)}")
     lines.append("\nBoot evidence per side:")
     for side, s in (("stock", sl), ("zdtd", zl)):
         for k, v in as_dict(s.get("boot")).items():
             lines.append(f"- `{side}.{cell(k)}` = {code(v, 100)}")
     if ssev.get("ERR", 0) != zsev.get("ERR", 0):
-        findings.append(f"log: ERR line count differs (stock={ssev.get('ERR', 0)} "
-                        f"zdtd={zsev.get('ERR', 0)})")
+        findings.append(
+            f"log: ERR line count differs (stock={ssev.get('ERR', 0)} zdtd={zsev.get('ERR', 0)})"
+        )
     if ssev.get("EXC", 0) != zsev.get("EXC", 0):
-        findings.append(f"log: EXC (exception) line count differs "
-                        f"(stock={ssev.get('EXC', 0)} "
-                        f"zdtd={zsev.get('EXC', 0)})")
+        findings.append(
+            f"log: EXC (exception) line count differs "
+            f"(stock={ssev.get('EXC', 0)} "
+            f"zdtd={zsev.get('EXC', 0)})"
+        )
 
     # ---- Entity counts ----
     st, zt = as_dict(stock.get("telnet")) or None, as_dict(zdtd.get("telnet")) or None
     axes["telnet"] = {"stock": st, "zdtd": zt}
     lines.append("\n## Telnet snapshot (gettime / listents / listplayers)\n")
+
     # A `day` this reader cannot index is an unreadable axis, not a crash: the
     # capture is written by a foreign process, and a short or scalar value took
     # the report down with an IndexError/TypeError after the join axis was
@@ -378,14 +412,17 @@ def main():
     sr = as_number(st.get("clockRateGameMinPerRealSec")) if st else None
     zr = as_number(zt.get("clockRateGameMinPerRealSec")) if zt else None
     if sr is not None and zr is not None:
-        lines.append(f"- clock rate (game-min per real-sec): stock={sr} zdtd={zr} "
-                     f"(60-min day = 0.4)")
+        lines.append(
+            f"- clock rate (game-min per real-sec): stock={sr} zdtd={zr} (60-min day = 0.4)"
+        )
         if abs(sr - zr) > 0.05:
-            findings.append(f"telnet: game-clock rate differs (stock={sr} "
-                            f"zdtd={zr}; 60-min day = 0.4)")
+            findings.append(
+                f"telnet: game-clock rate differs (stock={sr} zdtd={zr}; 60-min day = 0.4)"
+            )
     elif st and zt and st.get("day") and zt.get("day") and st["day"] != zt["day"]:
-        findings.append("telnet: game day/time differs between servers "
-                        "(clock-rate check unavailable)")
+        findings.append(
+            "telnet: game day/time differs between servers (clock-rate check unavailable)"
+        )
     lines.append("\n| axis | stock | zdtd |")
     lines.append("|---|---|---|")
     se = as_dict(st.get("entities")) if st else {}
@@ -401,8 +438,9 @@ def main():
             types = ", ".join(f"{k}={v}" for k, v in sorted(t.items()))
             lines.append(f"- {side} entity types: {types}")
     if se.get("count") != ze.get("count"):
-        findings.append(f"telnet: entity count differs (stock={se.get('count')} "
-                        f"zdtd={ze.get('count')})")
+        findings.append(
+            f"telnet: entity count differs (stock={se.get('count')} zdtd={ze.get('count')})"
+        )
 
     # ---- Server banner (identity/config the telnet console announces) ----
     sb = as_dict(st.get("banner")) if st else {}
@@ -413,13 +451,17 @@ def main():
         lines.append("|---|---|---|")
         for k in ("Server port", "Max players", "Game mode", "World", "Game name", "Difficulty"):
             lines.append(f"| {k} | {cell(sb.get(k, 'n/a'))} | {cell(zb.get(k, 'n/a'))} |")
-        for k, label in (("Max players", "max players"),
-                         ("Difficulty", "difficulty"), ("World", "world")):
+        for k, label in (
+            ("Max players", "max players"),
+            ("Difficulty", "difficulty"),
+            ("World", "world"),
+        ):
             if k in sb and k in zb and sb[k] != zb[k]:
                 findings.append(f"banner: {label} differs ({sb[k]} vs {zb[k]})")
     if sp.get("count") != zp.get("count"):
-        findings.append(f"telnet: player count differs (stock={sp.get('count')} "
-                        f"zdtd={zp.get('count')})")
+        findings.append(
+            f"telnet: player count differs (stock={sp.get('count')} zdtd={zp.get('count')})"
+        )
     if st and st.get("unknownCommands"):
         lines.append(f"- stock unknown commands: {st['unknownCommands']}")
     if zt and zt.get("unknownCommands"):
@@ -429,13 +471,22 @@ def main():
     za = as_dict(zdtd.get("apm"))
     if za:
         lines.append("\n## zdtd APM (last snapshot; no stock equivalent)\n")
-        for k in ("ticks", "join_ok", "join_fail", "net_packets_in", "net_packets_out",
-                  "tick_overruns", "phase_rejects"):
+        for k in (
+            "ticks",
+            "join_ok",
+            "join_fail",
+            "net_packets_in",
+            "net_packets_out",
+            "tick_overruns",
+            "phase_rejects",
+        ):
             if k in za:
                 lines.append(f"- {k}: {za[k]}")
         if za.get("tickMeanNs") is not None:
-            lines.append(f"- tick mean/p99/max ns: {za['tickMeanNs']} / "
-                         f"{za.get('tickP99Ns')} / {za.get('tickMaxNs')}")
+            lines.append(
+                f"- tick mean/p99/max ns: {za['tickMeanNs']} / "
+                f"{za.get('tickP99Ns')} / {za.get('tickMaxNs')}"
+            )
 
     # ---- stock APM (7dtd-server-apm capture; reported, not compared: format differs) ----
     sa = as_dict(stock.get("apmStock"))
@@ -446,15 +497,20 @@ def main():
         if sa.get("lagVerdict"):
             lines.append(f"- lag verdict: {sa['lagVerdict']}")
         if sa.get("gcAllocMBPerSec") is not None:
-            lines.append(f"- gc alloc: {sa['gcAllocMBPerSec']} MB/s "
-                         f"(full collections: {sa.get('gcFullCollections', 'n/a')})")
+            lines.append(
+                f"- gc alloc: {sa['gcAllocMBPerSec']} MB/s "
+                f"(full collections: {sa.get('gcFullCollections', 'n/a')})"
+            )
         if sa.get("layers"):
-            lines.append("- layer scores: "
-                         + ", ".join(f"{k}={v}" for k, v in sorted(as_dict(sa["layers"]).items())))
+            lines.append(
+                "- layer scores: "
+                + ", ".join(f"{k}={v}" for k, v in sorted(as_dict(sa["layers"]).items()))
+            )
         for layer, vals in sorted(as_dict(sa.get("signals")).items()):
             if vals:
-                lines.append(f"- {layer}: "
-                             + ", ".join(f"{k}={v}" for k, v in sorted(as_dict(vals).items())))
+                lines.append(
+                    f"- {layer}: " + ", ".join(f"{k}={v}" for k, v in sorted(as_dict(vals).items()))
+                )
 
     # ---- Gamestats (compared on shared names) ----
     sg = as_dict(st.get("gamestats")) if st else {}
@@ -471,15 +527,16 @@ def main():
             if diffs:
                 sample = ", ".join(f"{k}: {sg[k]} vs {zg[k]}" for k in diffs[:6])
                 more = f" (+{len(diffs) - 6} more)" if len(diffs) > 6 else ""
-                findings.append(f"gamestats: {len(diffs)} shared stat(s) differ "
-                                f"({sample}{more})")
+                findings.append(f"gamestats: {len(diffs)} shared stat(s) differ ({sample}{more})")
             else:
                 lines.append("- all shared gamestats match")
         stock_only = sorted(set(sg) - set(zg))
         zdtd_only = sorted(set(zg) - set(sg))
         if stock_only:
-            lines.append(f"- stock-only ({len(stock_only)}, no zdtd equivalent): "
-                         f"{', '.join(stock_only[:12])}")
+            lines.append(
+                f"- stock-only ({len(stock_only)}, no zdtd equivalent): "
+                f"{', '.join(stock_only[:12])}"
+            )
             if len(stock_only) > 12:
                 lines.append(f"  ... and {len(stock_only) - 12} more")
         if zdtd_only:
@@ -506,15 +563,24 @@ def main():
             lines.append(f"- {f}")
     else:
         lines.append("- no axis-level differences on the compared surface")
-    lines.append("\n*Triage each finding: zdtd bug vs harness artifact vs known "
-                 "divergence. Known divergences are recorded in "
-                 "../zdtd-server/docs/PROVENANCE.md (divergence register).*")
+    lines.append(
+        "\n*Triage each finding: zdtd bug vs harness artifact vs known "
+        "divergence. Known divergences are recorded in "
+        "../zdtd-server/docs/PROVENANCE.md (divergence register).*"
+    )
 
     report = "\n".join(lines)
     rc = write_outputs(
-        out_dir, report,
-        {"schema": DIFF_SCHEMA, "scenario": scenario, "compared": True,
-         "findings": findings, "axes": axes})
+        out_dir,
+        report,
+        {
+            "schema": DIFF_SCHEMA,
+            "scenario": scenario,
+            "compared": True,
+            "findings": findings,
+            "axes": axes,
+        },
+    )
     if rc:
         return rc
     print(report)

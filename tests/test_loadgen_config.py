@@ -45,9 +45,7 @@ def test_bool_unset_takes_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("raw", ["2", "", "enabled", "true-ish"])
-def test_bool_rejects_an_unrecognized_spelling(
-    monkeypatch: pytest.MonkeyPatch, raw: str
-) -> None:
+def test_bool_rejects_an_unrecognized_spelling(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     # A bare `== "1"` test read every one of these as false, so a run
     # configured to capture or skip started the other branch without a word.
     monkeypatch.setenv("K", raw)
@@ -96,9 +94,7 @@ def test_unset_and_empty_both_take_the_default(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.parametrize("raw", ["127.0.0.1", "10.0.0.5", "localhost", "server-7", "fe80::1"])
-def test_host_accepts_a_bare_host_or_ip_literal(
-    monkeypatch: pytest.MonkeyPatch, raw: str
-) -> None:
+def test_host_accepts_a_bare_host_or_ip_literal(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     monkeypatch.setenv("K", raw)
     assert env_host("K") == raw
 

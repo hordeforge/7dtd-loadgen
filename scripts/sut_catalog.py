@@ -29,8 +29,15 @@ if isinstance(sys.stderr, io.TextIOWrapper):
 
 CATALOG = Path(__file__).resolve().parent / "scenarios" / "sut.json"
 
-FIELDS = ("count", "actions", "timeoutMs", "spawnEntity",
-          "spawnPerPlayer", "spawnEveryMs", "snapshotDelayMs")
+FIELDS = (
+    "count",
+    "actions",
+    "timeoutMs",
+    "spawnEntity",
+    "spawnPerPlayer",
+    "spawnEveryMs",
+    "snapshotDelayMs",
+)
 
 
 def main() -> int:
@@ -58,8 +65,10 @@ def main() -> int:
             return 1
         s = doc.get(args[1])
         if not isinstance(s, dict):
-            print(f"ERROR: unknown scenario id: {args[1]} (try 'sut_catalog.py list')",
-                  file=sys.stderr)
+            print(
+                f"ERROR: unknown scenario id: {args[1]} (try 'sut_catalog.py list')",
+                file=sys.stderr,
+            )
             return 1
         print("|".join(str(s.get(f, "")) for f in FIELDS))
         return 0

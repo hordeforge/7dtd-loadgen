@@ -42,8 +42,9 @@ REQUIRED = {
 }
 
 
-def _write(tmp_path: Path, env_overrides: dict[str, str],
-           unset: tuple[str, ...] = ()) -> tuple[Path, dict]:
+def _write(
+    tmp_path: Path, env_overrides: dict[str, str], unset: tuple[str, ...] = ()
+) -> tuple[Path, dict]:
     out = tmp_path / "loadgen_manifest.json"
     env = {k: v for k, v in os.environ.items() if not k.startswith("LOADGEN_")}
     env.update(REQUIRED)
@@ -53,8 +54,13 @@ def _write(tmp_path: Path, env_overrides: dict[str, str],
         env.pop(name, None)
     r = subprocess.run(
         [sys.executable, str(TOOL)],
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=30, check=False, env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+        env=env,
     )
     return out, {
         "returncode": r.returncode,
@@ -65,17 +71,20 @@ def _write(tmp_path: Path, env_overrides: dict[str, str],
 
 
 def test_manifest_records_the_workload_and_result(tmp_path):
-    out, r = _write(tmp_path, {
-        "LOADGEN_BOT_MODE": "mixed",
-        "LOADGEN_BOT_MIX": "traverse:35,combat:20",
-        "LOADGEN_DEATH": "drown",
-        "LOADGEN_SEED": "42",
-        "LOADGEN_SPAWN_ENTITY": "zombie",
-        "LOADGEN_SPAWN_PER_PLAYER": "3",
-        "LOADGEN_SPAWN_EVERY_MS": "9000",
-        "LOADGEN_SCENARIO_ID": "join-fast",
-        "LOADGEN_RC": "0",
-    })
+    out, r = _write(
+        tmp_path,
+        {
+            "LOADGEN_BOT_MODE": "mixed",
+            "LOADGEN_BOT_MIX": "traverse:35,combat:20",
+            "LOADGEN_DEATH": "drown",
+            "LOADGEN_SEED": "42",
+            "LOADGEN_SPAWN_ENTITY": "zombie",
+            "LOADGEN_SPAWN_PER_PLAYER": "3",
+            "LOADGEN_SPAWN_EVERY_MS": "9000",
+            "LOADGEN_SCENARIO_ID": "join-fast",
+            "LOADGEN_RC": "0",
+        },
+    )
     assert r["returncode"] == 0, r["stderr"]
     doc = r["doc"]
     assert doc["schema"] == "7dtd.loadgen.runner.v1"
@@ -108,9 +117,15 @@ def test_nonzero_client_exit_is_recorded_as_a_failed_run(tmp_path):
 
 
 def test_unset_optional_knobs_fall_back_to_documented_placeholders(tmp_path):
-    _, r = _write(tmp_path, {}, unset=(
-        "LOADGEN_BOT_MIX", "LOADGEN_SPAWN_PER_PLAYER", "LOADGEN_SPAWN_EVERY_MS",
-    ))
+    _, r = _write(
+        tmp_path,
+        {},
+        unset=(
+            "LOADGEN_BOT_MIX",
+            "LOADGEN_SPAWN_PER_PLAYER",
+            "LOADGEN_SPAWN_EVERY_MS",
+        ),
+    )
     assert r["returncode"] == 0, r["stderr"]
     workload = r["doc"]["workload"]
     assert workload["botMode"] == "auto"
@@ -152,9 +167,14 @@ def test_missing_required_input_fails_without_writing_a_manifest(tmp_path):
     env["LOADGEN_MANIFEST_PATH"] = str(tmp_path / "m.json")
     env.pop("LOADGEN_MODE", None)
     r = subprocess.run(
-        [sys.executable, str(TOOL)], env=env,
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=30, check=False,
+        [sys.executable, str(TOOL)],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
     )
     assert r.returncode != 0
     assert not (tmp_path / "m.json").exists()

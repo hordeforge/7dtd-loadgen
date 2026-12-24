@@ -25,38 +25,49 @@ def _make_lap(root: Path, lap: str, scenarios: dict[str, dict]) -> Path:
         meta["startUtc"] = meta.get("startUtc", "2026-08-22T10:00:00Z")
         meta["endUtc"] = meta.get(
             "endUtc",
-            "2026-08-22T10:01:00Z" if meta.get("wallS", 60) == 60
-            else "2026-08-22T10:01:30Z",
+            "2026-08-22T10:01:00Z" if meta.get("wallS", 60) == 60 else "2026-08-22T10:01:30Z",
         )
         (scd / "run-meta.json").write_text(json.dumps(meta), encoding="utf-8")
         if "bench" in meta:
-            (scd / "stats.json").write_text(json.dumps(
-                {"passRate": 1.0, "bench": meta["bench"]}), encoding="utf-8")
+            (scd / "stats.json").write_text(
+                json.dumps({"passRate": 1.0, "bench": meta["bench"]}), encoding="utf-8"
+            )
     return d
 
 
 def _run(root: Path, out: Path, extra: list[str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(TOOL), "--laps-dir", str(root), "--out", str(out)]
-        + (extra or []),
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=30, check=False,
+        [sys.executable, str(TOOL), "--laps-dir", str(root), "--out", str(out)] + (extra or []),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
     )
 
 
 def test_report_repeatability_ok(tmp_path):
     t0 = time.time()
-    meta = {"scenario": "bench", "summary": {"pass": 16, "fail": 0},
-            "hostLoadStart": "1.0", "hostLoadEnd": "1.2",
-            # Format the whole stamp from gmtime (not a pinned date + live
-            # time-of-day): a run just before UTC midnight would otherwise wrap
-            # endUtc behind startUtc on the same pinned date and clamp wall to 0.
-            "startUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)),
-            "endUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + 100)),
-            "bench": {"windowStartMs": 30000, "windowEndMs": 90000,
-                      "actionsPerSec": 280.0, "activeMin": 0, "activeMax": 16}}
-    m2 = dict(meta, endUtc=time.strftime(
-        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + 110)))  # +10% wall
+    meta = {
+        "scenario": "bench",
+        "summary": {"pass": 16, "fail": 0},
+        "hostLoadStart": "1.0",
+        "hostLoadEnd": "1.2",
+        # Format the whole stamp from gmtime (not a pinned date + live
+        # time-of-day): a run just before UTC midnight would otherwise wrap
+        # endUtc behind startUtc on the same pinned date and clamp wall to 0.
+        "startUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)),
+        "endUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + 100)),
+        "bench": {
+            "windowStartMs": 30000,
+            "windowEndMs": 90000,
+            "actionsPerSec": 280.0,
+            "activeMin": 0,
+            "activeMax": 16,
+        },
+    }
+    m2 = dict(meta, endUtc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + 110)))  # +10% wall
     _make_lap(tmp_path, "lap1", {"bench": meta})
     _make_lap(tmp_path, "lap2", {"bench": m2})
     out = tmp_path / "out"
@@ -71,13 +82,19 @@ def test_report_repeatability_ok(tmp_path):
 
 def test_report_over_tolerance_flagged(tmp_path):
     t0 = time.time()
-    meta = {"scenario": "soak-4bot", "summary": {"pass": 4, "fail": 0},
-            "hostLoadStart": "1.0", "hostLoadEnd": "8.5",
-            "startUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)),
-            "endUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + 300))}
-    m2 = dict(meta, endUtc=time.strftime(
-        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + 420)),  # +40% wall
-        hostLoadEnd="9.0")
+    meta = {
+        "scenario": "soak-4bot",
+        "summary": {"pass": 4, "fail": 0},
+        "hostLoadStart": "1.0",
+        "hostLoadEnd": "8.5",
+        "startUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)),
+        "endUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + 300)),
+    }
+    m2 = dict(
+        meta,
+        endUtc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + 420)),  # +40% wall
+        hostLoadEnd="9.0",
+    )
     _make_lap(tmp_path, "lap1", {"soak-4bot": meta})
     _make_lap(tmp_path, "lap2", {"soak-4bot": m2})
     out = tmp_path / "out"
@@ -96,15 +113,23 @@ def test_three_laps_table_and_worst_case_delta(tmp_path):
     def at(offset: int) -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + offset))
 
-    base = {"scenario": "bench", "summary": {"pass": 16, "fail": 0},
-            "hostLoadStart": "1.0", "hostLoadEnd": "1.2", "startUtc": at(0)}
+    base = {
+        "scenario": "bench",
+        "summary": {"pass": 16, "fail": 0},
+        "hostLoadStart": "1.0",
+        "hostLoadEnd": "1.2",
+        "startUtc": at(0),
+    }
     # Lap 2 is within tolerance, lap 3 is not: a two-lap comparison says OK.
-    _make_lap(tmp_path, "lap1", {"bench": dict(
-        base, endUtc=at(100), bench={"actionsPerSec": 100.0})})
-    _make_lap(tmp_path, "lap2", {"bench": dict(
-        base, endUtc=at(105), bench={"actionsPerSec": 105.0})})
-    _make_lap(tmp_path, "lap3", {"bench": dict(
-        base, endUtc=at(150), bench={"actionsPerSec": 150.0})})
+    _make_lap(
+        tmp_path, "lap1", {"bench": dict(base, endUtc=at(100), bench={"actionsPerSec": 100.0})}
+    )
+    _make_lap(
+        tmp_path, "lap2", {"bench": dict(base, endUtc=at(105), bench={"actionsPerSec": 105.0})}
+    )
+    _make_lap(
+        tmp_path, "lap3", {"bench": dict(base, endUtc=at(150), bench={"actionsPerSec": 150.0})}
+    )
     out = tmp_path / "out"
     r = _run(tmp_path, out)
     assert r.returncode == 0, r.stderr
@@ -119,8 +144,7 @@ def test_three_laps_table_and_worst_case_delta(tmp_path):
 
 
 def test_require_laps_gate(tmp_path):
-    _make_lap(tmp_path, "lap1", {"bench": {"scenario": "bench",
-                                           "summary": {"pass": 1, "fail": 0}}})
+    _make_lap(tmp_path, "lap1", {"bench": {"scenario": "bench", "summary": {"pass": 1, "fail": 0}}})
     out = tmp_path / "out"
     r = _run(tmp_path, out, ["--require-laps", "2"])
     assert r.returncode == 2
@@ -129,20 +153,35 @@ def test_require_laps_gate(tmp_path):
 
 def test_apm_cell_includes_ipc_and_layer_scores(tmp_path):
     """A session summary.json with layers+ipc enriches the report cell."""
-    _make_lap(tmp_path, "lap1", {"bench": {
-        "scenario": "bench", "summary": {"pass": 16, "fail": 0},
-        "bench": {"actionsPerSec": 41.0}}})
+    _make_lap(
+        tmp_path,
+        "lap1",
+        {
+            "bench": {
+                "scenario": "bench",
+                "summary": {"pass": 16, "fail": 0},
+                "bench": {"actionsPerSec": 41.0},
+            }
+        },
+    )
     scd = tmp_path / "lap1" / "bench"
     apm = scd / "apm" / "session_x" / "summary.json"
     apm.parent.mkdir(parents=True)
-    apm.write_text(json.dumps({
-        "layers": [
-            {"layer": "scheduler", "score": 50.0},
-            {"layer": "cpu", "score": 15.0, "signals": {"ipc": 2.062}},
-        ]}), encoding="utf-8")
+    apm.write_text(
+        json.dumps(
+            {
+                "layers": [
+                    {"layer": "scheduler", "score": 50.0},
+                    {"layer": "cpu", "score": 15.0, "signals": {"ipc": 2.062}},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
     (scd / "apm.log").write_text(
         "finalized ...\n>> lag diagnosis: server met its tick deadline this window\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     out = tmp_path / "out"
     r = _run(tmp_path, out)
     assert r.returncode == 0, r.stderr
@@ -153,8 +192,12 @@ def test_apm_cell_includes_ipc_and_layer_scores(tmp_path):
 def test_corrupt_run_meta_skips_scenario_not_whole_lap(tmp_path):
     """A truncated run-meta.json (lap killed mid-write) must skip that one
     scenario with a warning, not crash consolidation of every lap."""
-    good = {"scenario": "join-fast", "summary": {"pass": 1, "fail": 0},
-            "hostLoadStart": "1.0", "hostLoadEnd": "1.1"}
+    good = {
+        "scenario": "join-fast",
+        "summary": {"pass": 1, "fail": 0},
+        "hostLoadStart": "1.0",
+        "hostLoadEnd": "1.1",
+    }
     _make_lap(tmp_path, "lap1", {"join-fast": good})
     bad_dir = tmp_path / "lap1" / "wander-2bot"
     bad_dir.mkdir()
@@ -171,9 +214,14 @@ def test_unreadable_stats_is_recorded_not_silently_substituted(tmp_path):
     """stats.json is the authoritative join outcome. A corrupt one must be
     flagged in the report and the JSON, not quietly replaced by run-meta's
     older summary numbers."""
-    meta = {"scenario": "bench", "summary": {"pass": 16, "fail": 0},
-            "hostLoadStart": "1.0", "hostLoadEnd": "1.2",
-            "startUtc": "2026-08-22T10:00:00Z", "endUtc": "2026-08-22T10:01:00Z"}
+    meta = {
+        "scenario": "bench",
+        "summary": {"pass": 16, "fail": 0},
+        "hostLoadStart": "1.0",
+        "hostLoadEnd": "1.2",
+        "startUtc": "2026-08-22T10:00:00Z",
+        "endUtc": "2026-08-22T10:01:00Z",
+    }
     _make_lap(tmp_path, "lap1", {"bench": dict(meta, bench={"actionsPerSec": 41.0})})
     (tmp_path / "lap1" / "bench" / "stats.json").write_text('{"pass": 1', encoding="utf-8")
     out = tmp_path / "out"
@@ -191,10 +239,15 @@ def test_wall_ends_before_it_starts_is_unmeasured_not_zero(tmp_path):
     has no wall. Clamping the negative span to 0 published '0.0 s' as a
     measurement and turned the repeatability delta into a 100% OVER blamed on
     host contention."""
-    meta = {"scenario": "bench", "summary": {"pass": 16, "fail": 0},
-            "hostLoadStart": "1.0", "hostLoadEnd": "1.2",
-            "startUtc": "2026-08-22T10:01:00Z", "endUtc": "2026-08-22T10:00:00Z",
-            "bench": {"actionsPerSec": 280.0}}
+    meta = {
+        "scenario": "bench",
+        "summary": {"pass": 16, "fail": 0},
+        "hostLoadStart": "1.0",
+        "hostLoadEnd": "1.2",
+        "startUtc": "2026-08-22T10:01:00Z",
+        "endUtc": "2026-08-22T10:00:00Z",
+        "bench": {"actionsPerSec": 280.0},
+    }
     good = dict(meta, startUtc="2026-08-22T10:00:00Z", endUtc="2026-08-22T10:01:00Z")
     _make_lap(tmp_path, "lap1", {"bench": good})
     _make_lap(tmp_path, "lap2", {"bench": dict(meta)})
@@ -217,9 +270,13 @@ def test_zone_less_stamps_are_not_a_wall(tmp_path):
     with `date -u`, so a zone-less pair is evidence from a writer that is not
     this harness, and the honest reading is n/a.
     """
-    base = {"scenario": "bench", "summary": {"pass": 16, "fail": 0},
-            "hostLoadStart": "1.0", "hostLoadEnd": "1.2",
-            "bench": {"actionsPerSec": 280.0}}
+    base = {
+        "scenario": "bench",
+        "summary": {"pass": 16, "fail": 0},
+        "hostLoadStart": "1.0",
+        "hostLoadEnd": "1.2",
+        "bench": {"actionsPerSec": 280.0},
+    }
     naive = dict(base, startUtc="2026-08-22T10:00:00", endUtc="2026-08-22T10:01:00")
     # A DST fall-back pair. zdump -v -c 2026,2027 Europe/Warsaw: 2026-10-25
     # 00:59:59 UT is 02:59:59 CEST and 01:00:00 UT is 02:00:00 CET, so local
@@ -243,7 +300,8 @@ def test_zone_less_stamps_are_not_a_wall(tmp_path):
     assert laps["lap1"]["scenarios"]["bench"]["wallS"] == 60.0
     for lap, scenario in (("lap2", "naive"), ("lap3", "dst"), ("lap4", "mixed")):
         assert laps[lap]["scenarios"][scenario]["wallS"] is None, (
-            f"{scenario} stamps published a wall from stamps that carry no zone")
+            f"{scenario} stamps published a wall from stamps that carry no zone"
+        )
 
 
 def test_missing_join_counts_read_as_na_not_a_python_repr(tmp_path):
@@ -255,9 +313,11 @@ def test_missing_join_counts_read_as_na_not_a_python_repr(tmp_path):
     A reader counting parsed table cells reads "None" as evidence that the
     value was absent, not as an unreported measurement.
     """
-    _make_lap(tmp_path, "lap1", {"bench": {"scenario": "bench",
-                                           "hostLoadStart": "1.0",
-                                           "hostLoadEnd": "1.2"}})
+    _make_lap(
+        tmp_path,
+        "lap1",
+        {"bench": {"scenario": "bench", "hostLoadStart": "1.0", "hostLoadEnd": "1.2"}},
+    )
     out = tmp_path / "out"
     r = _run(tmp_path, out)
     assert r.returncode == 0, r.stderr

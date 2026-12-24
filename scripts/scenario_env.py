@@ -72,18 +72,25 @@ def export_scenario(doc: dict, scenario_id: str) -> int:
     pw_env = defs.get("telnetPasswordEnv")
     if pw_env:
         if not ENV_KEY_RE.match(str(pw_env)):
-            print(f"ERROR: scenario {scenario_id}: refusing telnetPasswordEnv {pw_env!r} "
-                  "(not a POSIX env identifier)", file=sys.stderr)
+            print(
+                f"ERROR: scenario {scenario_id}: refusing telnetPasswordEnv {pw_env!r} "
+                "(not a POSIX env identifier)",
+                file=sys.stderr,
+            )
             return 1
         if not os.environ.get(str(pw_env)):
-            print(f"WARN: {pw_env} is unset; the client uses its own telnet default",
-                  file=sys.stderr)
+            print(
+                f"WARN: {pw_env} is unset; the client uses its own telnet default", file=sys.stderr
+            )
     mode = client.get("mode", "probe")
     port = int(client.get("port", defs.get("port", 26902)))  # bot data port = ServerPort+2
     host = str(client.get("host", defs.get("host", "127.0.0.1")))
     if not HOST_RE.match(host):
-        print(f"ERROR: scenario {scenario_id}: refusing host {host!r} "
-              "(not a bare host name or IP literal)", file=sys.stderr)
+        print(
+            f"ERROR: scenario {scenario_id}: refusing host {host!r} "
+            "(not a bare host name or IP literal)",
+            file=sys.stderr,
+        )
         return 1
 
     out: list[tuple[str, str]] = [
@@ -116,8 +123,11 @@ def export_scenario(doc: dict, scenario_id: str) -> int:
     if server:
         server_script = str(server.get("script", ""))
         if not SERVER_SCRIPT_RE.match(server_script):
-            print(f"ERROR: scenario {scenario_id}: refusing server script {server_script!r} "
-                  "(must be a bare *.sh name in scripts/)", file=sys.stderr)
+            print(
+                f"ERROR: scenario {scenario_id}: refusing server script {server_script!r} "
+                "(must be a bare *.sh name in scripts/)",
+                file=sys.stderr,
+            )
             return 1
         out.append(("LOADGEN_SERVER_SCRIPT", server_script))
         for k, v in (server.get("env") or {}).items():
@@ -128,8 +138,11 @@ def export_scenario(doc: dict, scenario_id: str) -> int:
     lines = []
     for key, value in out:
         if not ENV_KEY_RE.match(key):
-            print(f"ERROR: scenario {scenario_id}: refusing env key {key!r} "
-                  "(not a POSIX env identifier)", file=sys.stderr)
+            print(
+                f"ERROR: scenario {scenario_id}: refusing env key {key!r} "
+                "(not a POSIX env identifier)",
+                file=sys.stderr,
+            )
             return 1
         # One assignment per line is the whole framing the reader relies on.
         if "\n" in value or "\r" in value:
@@ -150,8 +163,11 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     if args[0] == "--list":
-        doc = load(args[1] if len(args) > 1
-                   else str(Path(__file__).resolve().parent / "scenarios/realearth.json"))
+        doc = load(
+            args[1]
+            if len(args) > 1
+            else str(Path(__file__).resolve().parent / "scenarios/realearth.json")
+        )
         list_scenarios(doc)
         return 0
     if args[0] == "export" and len(args) == 3:

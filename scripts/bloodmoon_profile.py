@@ -15,6 +15,7 @@ Env: BM_PLAYERS (64), BM_ZOMBIES (1000), BM_GAMESTAGE (250), BM_HOLD_S (0 = hold
 Ctrl-C; >0 = teardown after N s). Requires a dedicated server reachable on telnet; use
 --start-server to bring one up with the blood-moon server caps.
 """
+
 import json
 import os
 import re
@@ -55,9 +56,16 @@ TELNET_PW = (
 # ${DOTNET_ROOT:-...}: an empty variable is a shell export that lost its value,
 # and reading it as the path would hand the child an empty SDK root.
 DOTNET = env_str("DOTNET_ROOT", str(Path.home() / ".cache/dotnet-sdk"))
-APM_SNAP = Path(env_str("APM_SNAPSHOT", str(
-    Path.home() / ".local/share/Steam/steamapps/common/7 Days to Die Dedicated Server"
-    / "Mods/7dtd-server-apm-bridge/telemetry/apm_app_latest.json")))
+APM_SNAP = Path(
+    env_str(
+        "APM_SNAPSHOT",
+        str(
+            Path.home()
+            / ".local/share/Steam/steamapps/common/7 Days to Die Dedicated Server"
+            / "Mods/7dtd-server-apm-bridge/telemetry/apm_app_latest.json"
+        ),
+    )
+)
 
 PLAYERS = env_int("BM_PLAYERS", 64, minimum=1)
 ZOMBIES = env_int("BM_ZOMBIES", 1000, minimum=1)
@@ -73,12 +81,17 @@ FRAME_BUDGET_MS = env_float("BM_FRAME_BUDGET_MS", 55.0, minimum=0.1)
 # (FatCop + Demolition), the rest radiated/feral tanks + a screamer. All names
 # verified present in this build's entityclasses.xml.
 ENDGAME_MIX = (
-    ["zombieBoeRadiated"] * 3 + ["zombieMarleneRadiated"] * 2 + ["zombieJoeRadiated"] * 2
-    + ["zombieArleneRadiated"] * 2 + ["zombieSteveRadiated"] * 2      # radiated bulk (11)
-    + ["zombieBikerFeral"] * 2 + ["zombieWightFeral"] * 1             # feral tanks (3)
-    + ["zombieSoldierRadiated"] * 1                                   # heavy (1)
-    + ["zombieFatCop"] * 2 + ["zombieDemolition"] * 1                 # exploders (3)
-    + ["zombieScreamer"] * 1                                          # summoner (1)
+    ["zombieBoeRadiated"] * 3
+    + ["zombieMarleneRadiated"] * 2
+    + ["zombieJoeRadiated"] * 2
+    + ["zombieArleneRadiated"] * 2
+    + ["zombieSteveRadiated"] * 2  # radiated bulk (11)
+    + ["zombieBikerFeral"] * 2
+    + ["zombieWightFeral"] * 1  # feral tanks (3)
+    + ["zombieSoldierRadiated"] * 1  # heavy (1)
+    + ["zombieFatCop"] * 2
+    + ["zombieDemolition"] * 1  # exploders (3)
+    + ["zombieScreamer"] * 1  # summoner (1)
 )  # 20 per cycle
 
 
@@ -121,6 +134,7 @@ def telnet(cmds, settle=1.0):
                             out.append(b)
                     except TimeoutError:
                         break
+
             drain(0.5)
             s.sendall((TELNET_PW + "\n").encode())
             drain(0.5)
@@ -173,31 +187,49 @@ def start_server():
     # UTC stamp, not local: at a fall-back transition the local clock repeats an
     # hour, and two runs then resolve to the same save name.
     game_name = f"BloodMoonStd_{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
-    env = dict(os.environ, DOTNET_ROOT=DOTNET, RE_WORLD_NAME="Navezgane",
-               RE_GAME_NAME=game_name, RE_SERVER_MAX_PLAYERS=str(max(PLAYERS, 64)),
-               RE_MAX_ZOMBIES=str(max(ZOMBIES, 64)), RE_ENEMY_DIFFICULTY="5",
-               # This profile already holds the target's run lock (main), and
-               # start_dedicated_prefab.sh contends for that same lock before its
-               # destructive pkill. Without the opt-out the boot reads its own
-               # parent's lock and exits 4 with no server running.
-               LOADGEN_ALLOW_OVERLAP="1")
-    log(f"starting server (MaxSpawnedZombies={max(ZOMBIES,64)}, maxplayers={max(PLAYERS,64)})...")
+    env = dict(
+        os.environ,
+        DOTNET_ROOT=DOTNET,
+        RE_WORLD_NAME="Navezgane",
+        RE_GAME_NAME=game_name,
+        RE_SERVER_MAX_PLAYERS=str(max(PLAYERS, 64)),
+        RE_MAX_ZOMBIES=str(max(ZOMBIES, 64)),
+        RE_ENEMY_DIFFICULTY="5",
+        # This profile already holds the target's run lock (main), and
+        # start_dedicated_prefab.sh contends for that same lock before its
+        # destructive pkill. Without the opt-out the boot reads its own
+        # parent's lock and exits 4 with no server running.
+        LOADGEN_ALLOW_OVERLAP="1",
+    )
+    log(f"starting server (MaxSpawnedZombies={max(ZOMBIES, 64)}, maxplayers={max(PLAYERS, 64)})...")
     SCRATCH.mkdir(exist_ok=True)
     log_path = SCRATCH / "bloodmoon_server_start.log"
     try:
         with log_path.open("wb") as fh:
-            r = subprocess.run(["bash", str(ROOT / "scripts/start_dedicated_prefab.sh")], cwd=ROOT,
-                               env=env, timeout=400, stdout=fh, stderr=subprocess.STDOUT,
-                               check=False)
+            r = subprocess.run(
+                ["bash", str(ROOT / "scripts/start_dedicated_prefab.sh")],
+                cwd=ROOT,
+                env=env,
+                timeout=400,
+                stdout=fh,
+                stderr=subprocess.STDOUT,
+                check=False,
+            )
     except subprocess.TimeoutExpired as e:
         # Same surface as a non-zero exit: the operator gets the boot log tail,
         # not a bare traceback.
-        tail = (log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
-                if log_path.is_file() else "")
+        tail = (
+            log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+            if log_path.is_file()
+            else ""
+        )
         raise RuntimeError(f"start_dedicated_prefab timed out after 400s\n{tail}") from e
     if r.returncode != 0:
-        tail = (log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
-                if log_path.is_file() else "")
+        tail = (
+            log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+            if log_path.is_file()
+            else ""
+        )
         raise RuntimeError(f"start_dedicated_prefab failed rc={r.returncode}\n{tail}")
     time.sleep(5)
 
@@ -206,21 +238,33 @@ def join_ramped(target):
     # Single loadgen process, gentle ramp (~1 join/s) so joins do not storm the connect
     # pump. Unique bot names come from one process (multi-process would name-collide).
     ramp_ms = str(target * 1000)
-    env = dict(os.environ, DOTNET_ROOT=DOTNET, LOADGEN_MODE="join", LOADGEN_HOST=HOST,
-               LOADGEN_PORT=GAME_PORT, LOADGEN_COUNT=str(target), LOADGEN_CONCURRENCY=str(target),
-               LOADGEN_RAMP_MS=ramp_ms, LOADGEN_TIMEOUT="3600000", LOADGEN_BOT_MODE="wander",
-               LOADGEN_ACTIONS="100000000", LOADGEN_NO_SPAWN="1", LOADGEN_SEED="7777",
-               LOADGEN_QUIET="1",
-               # The profile itself holds this target's run lock
-               # (runlock.acquire_or_exit in main), and it is the only cohort this
-               # run starts. Without the opt-out the nested runner would read its
-               # own parent's lock and exit 4 before joining a single bot.
-               LOADGEN_ALLOW_OVERLAP="1")
+    env = dict(
+        os.environ,
+        DOTNET_ROOT=DOTNET,
+        LOADGEN_MODE="join",
+        LOADGEN_HOST=HOST,
+        LOADGEN_PORT=GAME_PORT,
+        LOADGEN_COUNT=str(target),
+        LOADGEN_CONCURRENCY=str(target),
+        LOADGEN_RAMP_MS=ramp_ms,
+        LOADGEN_TIMEOUT="3600000",
+        LOADGEN_BOT_MODE="wander",
+        LOADGEN_ACTIONS="100000000",
+        LOADGEN_NO_SPAWN="1",
+        LOADGEN_SEED="7777",
+        LOADGEN_QUIET="1",
+        # The profile itself holds this target's run lock
+        # (runlock.acquire_or_exit in main), and it is the only cohort this
+        # run starts. Without the opt-out the nested runner would read its
+        # own parent's lock and exit 4 before joining a single bot.
+        LOADGEN_ALLOW_OVERLAP="1",
+    )
     SCRATCH.mkdir(exist_ok=True)
     fh_path = SCRATCH / "bloodmoon_bots.log"
     with fh_path.open("wb") as fh:
-        p = subprocess.Popen(["bash", str(ROOT / "scripts/run_loadgen.sh")], cwd=ROOT, env=env,
-                             stdout=fh, stderr=fh)
+        p = subprocess.Popen(
+            ["bash", str(ROOT / "scripts/run_loadgen.sh")], cwd=ROOT, env=env, stdout=fh, stderr=fh
+        )
     # wait for a STABLE cohort (tolerate ramp churn): count must hold >= 90% target twice.
     # Monotonic deadline: the ramp gate measures elapsed time, not wall time.
     deadline = time.monotonic() + target + 180
@@ -268,8 +312,10 @@ def spawn_endgame(target):
     """
     cur = zombies_alive()
     if cur < 0:
-        log("  apm snapshot unavailable, so the live-zombie count is unknown - "
-            "aborting spawn rather than reporting an unverified ceiling")
+        log(
+            "  apm snapshot unavailable, so the live-zombie count is unknown - "
+            "aborting spawn rather than reporting an unverified ceiling"
+        )
         return None
     stalls = 0
     telnet_fails = 0
@@ -292,15 +338,19 @@ def spawn_endgame(target):
                 if telnet_fails >= 6:
                     # Server too bogged to service telnet = it has already saturated.
                     # Stop here and report the reached ceiling instead of hanging.
-                    log(f"  telnet unresponsive under load x{telnet_fails} - server saturated "
-                        f"at ~{cur} zombies; stopping spawn")
+                    log(
+                        f"  telnet unresponsive under load x{telnet_fails} - server saturated "
+                        f"at ~{cur} zombies; stopping spawn"
+                    )
                     break
                 log(f"  listplayers empty but players present (x{telnet_fails}) - retrying")
                 time.sleep(3)
                 continue
             if sp < 0:
-                log("  apm snapshot unavailable, so player count is unknown - "
-                    "aborting spawn rather than reporting an unverified ceiling")
+                log(
+                    "  apm snapshot unavailable, so player count is unknown - "
+                    "aborting spawn rather than reporting an unverified ceiling"
+                )
             else:
                 log("  no players - aborting spawn")
             break
@@ -316,8 +366,10 @@ def spawn_endgame(target):
         telnet(cmds, settle=4)
         new = zombies_alive(len(ids))
         if new < 0:
-            log("  apm snapshot unavailable mid-ramp, so the reached count is "
-                "unknown - stopping spawn rather than reporting an unverified ceiling")
+            log(
+                "  apm snapshot unavailable mid-ramp, so the reached count is "
+                "unknown - stopping spawn rather than reporting an unverified ceiling"
+            )
             return None
         log(f"  spawn: alive={new}/{target}" + (" (probe round)" if probe_next_round else ""))
         stalls = stalls + 1 if new <= cur + 2 else 0
@@ -368,12 +420,17 @@ def health():
     u = d.get("update") or {}
     # unityDeltaMs is the real frame period (the "are we at 20 TPS" signal,
     # judged against FRAME_BUDGET_MS).
-    return {"readable": True,
-            "entityAlives": w.get("entityAlives"), "players": w.get("players"),
-            "frameMs": w.get("unityDeltaMs"), "tickAvgMs": u.get("serverTickIntervalAvgMs"),
-            "tickMaxMs": u.get("serverTickIntervalMaxMs"),
-            "gmMaxMs": u.get("gmUpdateDurationMaxMs"),
-            "lateTicks": u.get("lateTicks"), "stallMs": u.get("tickStallMsTotal")}
+    return {
+        "readable": True,
+        "entityAlives": w.get("entityAlives"),
+        "players": w.get("players"),
+        "frameMs": w.get("unityDeltaMs"),
+        "tickAvgMs": u.get("serverTickIntervalAvgMs"),
+        "tickMaxMs": u.get("serverTickIntervalMaxMs"),
+        "gmMaxMs": u.get("gmUpdateDurationMaxMs"),
+        "lateTicks": u.get("lateTicks"),
+        "stallMs": u.get("tickStallMsTotal"),
+    }
 
 
 def teardown(bots, stop_server=False):
@@ -417,8 +474,10 @@ def main():
         if "--start-server" in sys.argv:
             start_server()
             started_server = True
-        log(f"=== BLOOD MOON STANDARD: {PLAYERS} players + {ZOMBIES} endgame zombies "
-            f"(GS{GAMESTAGE}) ===")
+        log(
+            f"=== BLOOD MOON STANDARD: {PLAYERS} players + {ZOMBIES} endgame zombies "
+            f"(GS{GAMESTAGE}) ==="
+        )
         bots, joined = join_ramped(PLAYERS)
         log(f"players stable: {joined}/{PLAYERS}")
         set_gamestage(GAMESTAGE)
@@ -433,12 +492,15 @@ def main():
         h = health()
         log("=== LOAD ESTABLISHED ===")
         reached = "unknown" if za is None else f"{za}/{ZOMBIES}"
-        log(f"  players={h.get('players')}  zombies~{reached}  "
-            f"entityAlives={h.get('entityAlives')}")
-        log(f"  frame={h.get('frameMs')}ms (budget {FRAME_BUDGET_MS}ms/frame)  "
+        log(
+            f"  players={h.get('players')}  zombies~{reached}  entityAlives={h.get('entityAlives')}"
+        )
+        log(
+            f"  frame={h.get('frameMs')}ms (budget {FRAME_BUDGET_MS}ms/frame)  "
             f"tickMax={h.get('tickMaxMs')}ms  "
             f"gmMax={h.get('gmMaxMs')}ms  lateTicks={h.get('lateTicks')}  "
-            f"stall={h.get('stallMs')}ms")
+            f"stall={h.get('stallMs')}ms"
+        )
         frame = h.get("frameMs")
         if not h.get("readable"):
             # A missing snapshot is not an over-budget server: say the load was
@@ -460,8 +522,10 @@ def main():
                     if not h.get("readable"):
                         log(f"  hold: apm snapshot unreadable: {h.get('error')}")
                     else:
-                        log(f"  hold: alive={h.get('entityAlives')} "
-                            f"frame={h.get('frameMs')}ms lateTicks={h.get('lateTicks')}")
+                        log(
+                            f"  hold: alive={h.get('entityAlives')} "
+                            f"frame={h.get('frameMs')}ms lateTicks={h.get('lateTicks')}"
+                        )
             except KeyboardInterrupt:
                 pass
         else:

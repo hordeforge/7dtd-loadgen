@@ -11,6 +11,7 @@ per-entity cost at that exact load).
 Uses the blood-moon standard's server bring-up, join ramp, gamestage, and
 endgame spawn mix (scripts/bloodmoon_profile.py).
 """
+
 import json
 import os
 import shutil
@@ -46,8 +47,7 @@ def sample_row(zombies: int, frame_ms: float, budget: float) -> dict:
     to 55.0, so judging the rounded number called it over budget while the
     same round's log line (and the stop counter) called it ok, and the two
     disagreed about where the ceiling is."""
-    return {"zombies": zombies, "frame_ms": round(frame_ms, 1),
-            "over_budget": frame_ms > budget}
+    return {"zombies": zombies, "frame_ms": round(frame_ms, 1), "over_budget": frame_ms > budget}
 
 
 def capacity_ceiling(curve: list[dict]) -> int:
@@ -129,8 +129,10 @@ def main() -> None:
                 # Unreadable telemetry must stop the sweep: judging frames on a
                 # fabricated 0.0ms reading would report every remaining round
                 # as 'ok' and invent a capacity ceiling.
-                B.log("  apm snapshot unreadable (unityDeltaMs missing); stopping "
-                      "the sweep instead of recording an unfounded 'ok' row")
+                B.log(
+                    "  apm snapshot unreadable (unityDeltaMs missing); stopping "
+                    "the sweep instead of recording an unfounded 'ok' row"
+                )
                 break
             if len(samples) == 1:
                 B.log("  WARN: one of two apm samples unreadable; judging on the survivor")
@@ -146,10 +148,15 @@ def main() -> None:
         B.log("=== CEILING REACHED ===")
         ceiling = capacity_ceiling(curve)
         broke_at = sustained_break_at(curve)
-        break_note = (f"first sustained break at ~{broke_at}" if broke_at is not None
-                      else "no sustained over-budget break recorded")
-        B.log(f"  CAPACITY: {joined} players sustain ~{ceiling} endgame zombies at 20 TPS "
-              f"({break_note})")
+        break_note = (
+            f"first sustained break at ~{broke_at}"
+            if broke_at is not None
+            else "no sustained over-budget break recorded"
+        )
+        B.log(
+            f"  CAPACITY: {joined} players sustain ~{ceiling} endgame zombies at 20 TPS "
+            f"({break_note})"
+        )
         B.log(f"  curve: {json.dumps(curve)}")
 
         if CAPTURE:
@@ -158,16 +165,31 @@ def main() -> None:
             # checkout must skip the optional capture, not crash the sweep
             # after the ceiling was already measured.
             if not (shutil.which("uv") and APM_DIR.is_dir()):
-                B.log("apm capture skipped: need uv on PATH and the sibling "
-                      "7dtd-server-apm checkout (RE_APM_DIR)")
+                B.log(
+                    "apm capture skipped: need uv on PATH and the sibling "
+                    "7dtd-server-apm checkout (RE_APM_DIR)"
+                )
             else:
                 pids = procs.find(B.SERVER_PROC)
                 if pids:
                     B.log("=== capture at ceiling (90s, deep sections) ===")
-                    subprocess.run(["uv", "run", "7dtd-server-apm", "capture", "--seconds", "90",
-                                    "--pid", str(pids[0]), "--telnet-port", str(B.TELNET_PORT),
-                                    "--reset-bridge"],
-                                   cwd=str(APM_DIR), check=False)
+                    subprocess.run(
+                        [
+                            "uv",
+                            "run",
+                            "7dtd-server-apm",
+                            "capture",
+                            "--seconds",
+                            "90",
+                            "--pid",
+                            str(pids[0]),
+                            "--telnet-port",
+                            str(B.TELNET_PORT),
+                            "--reset-bridge",
+                        ],
+                        cwd=str(APM_DIR),
+                        check=False,
+                    )
                 else:
                     B.log("server process not found; skipping ceiling capture")
     finally:

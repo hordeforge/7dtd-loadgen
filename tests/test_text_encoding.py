@@ -50,8 +50,7 @@ def test_scenario_list_prints_non_ascii_title(tmp_path: Path) -> None:
         json.dumps({"scenarios": [{"id": "t1", "title": TITLE}]}),
         encoding="utf-8",
     )
-    r = _run([sys.executable, str(ROOT / "scripts" / "scenario_env.py"),
-              "--list", str(catalog)])
+    r = _run([sys.executable, str(ROOT / "scripts" / "scenario_env.py"), "--list", str(catalog)])
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
     out = r.stdout.decode("utf-8")
     assert TITLE in out
@@ -62,18 +61,23 @@ def test_scenario_export_prints_non_ascii_value(tmp_path: Path) -> None:
     # has to survive the generator, not just the listing.
     catalog = tmp_path / "catalog.json"
     catalog.write_text(
-        json.dumps({
-            "scenarios": [{
-                "id": "t1",
-                "title": TITLE,
-                "client": {"mode": "probe"},
-                "server": {"script": "start.sh", "env": {"LOADGEN_GREETING": TITLE}},
-            }],
-        }),
+        json.dumps(
+            {
+                "scenarios": [
+                    {
+                        "id": "t1",
+                        "title": TITLE,
+                        "client": {"mode": "probe"},
+                        "server": {"script": "start.sh", "env": {"LOADGEN_GREETING": TITLE}},
+                    }
+                ],
+            }
+        ),
         encoding="utf-8",
     )
-    r = _run([sys.executable, str(ROOT / "scripts" / "scenario_env.py"),
-              "export", str(catalog), "t1"])
+    r = _run(
+        [sys.executable, str(ROOT / "scripts" / "scenario_env.py"), "export", str(catalog), "t1"]
+    )
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
     assert f"LOADGEN_GREETING={TITLE}".encode() in r.stdout
 
@@ -85,12 +89,17 @@ def test_sut_report_prints_non_ascii_evidence_text(tmp_path: Path) -> None:
     scenario = tmp_path / "join"
     for side in ("stock", "zdtd"):
         (scenario / side).mkdir(parents=True)
-        (scenario / side / "surface.json").write_text(json.dumps({
-            "join": {"pass": 1, "fail": 0, "firstPass": TITLE},
-            "log": {"severity": {}, "exec": 0},
-            "telnet": None,
-            "saves": {"files": {"map0.7z": 1}},
-        }), encoding="utf-8")
+        (scenario / side / "surface.json").write_text(
+            json.dumps(
+                {
+                    "join": {"pass": 1, "fail": 0, "firstPass": TITLE},
+                    "log": {"severity": {}, "exec": 0},
+                    "telnet": None,
+                    "saves": {"files": {"map0.7z": 1}},
+                }
+            ),
+            encoding="utf-8",
+        )
     r = _run([sys.executable, str(ROOT / "tools" / "sut_report.py"), str(scenario)])
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
     assert TITLE in r.stdout.decode("utf-8")
@@ -119,8 +128,18 @@ def test_sut_telnet_writes_non_ascii_console_bytes() -> None:
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     try:
-        r = _run([sys.executable, str(ROOT / "tools" / "sut_telnet.py"),
-                  "127.0.0.1", str(port), "--commands", "", "--out", "-"])
+        r = _run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "sut_telnet.py"),
+                "127.0.0.1",
+                str(port),
+                "--commands",
+                "",
+                "--out",
+                "-",
+            ]
+        )
     finally:
         thread.join(timeout=10)
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")

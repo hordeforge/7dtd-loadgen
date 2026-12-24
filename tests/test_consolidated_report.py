@@ -30,8 +30,13 @@ def _playtest_compare(pass_stock: int, pass_zdtd: int, cases: list[dict]) -> dic
     def summary(p: int) -> dict:
         return {"pass": p, "fail": 0, "skip": 0}
 
-    return {"compared": True, "findings": [], "stock": {"summary": summary(pass_stock)},
-            "zdtd": {"summary": summary(pass_zdtd)}, "cases": cases}
+    return {
+        "compared": True,
+        "findings": [],
+        "stock": {"summary": summary(pass_stock)},
+        "zdtd": {"summary": summary(pass_zdtd)},
+        "cases": cases,
+    }
 
 
 def test_clean_deltas_and_one_side(tmp_path):
@@ -41,8 +46,10 @@ def test_clean_deltas_and_one_side(tmp_path):
     deltas = tmp_path / "lg" / "scen-deltas"
     _write(deltas / "diff.json", {"compared": True, "findings": ["clock rate differs"]})
     one = tmp_path / "lg" / "scen-one"
-    _write(one / "diff.json", {"schema": DIFF_SCHEMA, "compared": False,
-                               "ran": ["stock"], "missing": ["zdtd"]})
+    _write(
+        one / "diff.json",
+        {"schema": DIFF_SCHEMA, "compared": False, "ran": ["stock"], "missing": ["zdtd"]},
+    )
 
     rows = collect_loadgen(tmp_path / "lg")
     by_id = {r["id"]: r for r in rows}
@@ -54,12 +61,26 @@ def test_clean_deltas_and_one_side(tmp_path):
 
     # playtest: one CLEAN suite, one DELTAS (status delta).
     pt = tmp_path / "pt"
-    _write(pt / "suite-clean" / "playtest-compare.json",
-           _playtest_compare(5, 5, [{"case": "c1", "stock": {"status": "PASS"},
-                                     "zdtd": {"status": "PASS"}}]))
-    _write(pt / "suite-deltas" / "playtest-compare.json",
-           _playtest_compare(4, 5, [{"case": "c1", "stock": {"status": "PASS", "detail": "a"},
-                                     "zdtd": {"status": "FAIL", "detail": "b"}}]))
+    _write(
+        pt / "suite-clean" / "playtest-compare.json",
+        _playtest_compare(
+            5, 5, [{"case": "c1", "stock": {"status": "PASS"}, "zdtd": {"status": "PASS"}}]
+        ),
+    )
+    _write(
+        pt / "suite-deltas" / "playtest-compare.json",
+        _playtest_compare(
+            4,
+            5,
+            [
+                {
+                    "case": "c1",
+                    "stock": {"status": "PASS", "detail": "a"},
+                    "zdtd": {"status": "FAIL", "detail": "b"},
+                }
+            ],
+        ),
+    )
     prows = collect_playtest(pt)
     pby = {r["id"]: r for r in prows}
     assert pby["suite-clean"]["verdict"] == "CLEAN"
@@ -77,11 +98,11 @@ def test_legacy_scalar_sides_read_as_the_list_shape(tmp_path):
     string. Committed evidence keeps that shape, so the reader coerces it at
     the boundary and classifies it exactly as the list form."""
     lg = tmp_path / "lg"
-    _write(lg / "scen-legacy" / "diff.json",
-           {"compared": False, "ran": "stock", "missing": "zdtd"})
-    _write(lg / "scen-listed" / "diff.json",
-           {"schema": DIFF_SCHEMA, "compared": False,
-            "ran": ["stock"], "missing": ["zdtd"]})
+    _write(lg / "scen-legacy" / "diff.json", {"compared": False, "ran": "stock", "missing": "zdtd"})
+    _write(
+        lg / "scen-listed" / "diff.json",
+        {"schema": DIFF_SCHEMA, "compared": False, "ran": ["stock"], "missing": ["zdtd"]},
+    )
 
     rows = collect_loadgen(lg)
     by_id = {r["id"]: r for r in rows}
@@ -99,8 +120,10 @@ def test_a_diff_from_another_report_revision_is_unreadable(tmp_path):
     different field meanings. Scoring it under this revision's meanings would
     report a verdict from a document it cannot read."""
     lg = tmp_path / "lg"
-    _write(lg / "scen-future" / "diff.json",
-           {"schema": "7dtd.loadgen.diff.v2", "compared": True, "findings": []})
+    _write(
+        lg / "scen-future" / "diff.json",
+        {"schema": "7dtd.loadgen.diff.v2", "compared": True, "findings": []},
+    )
 
     rows = collect_loadgen(lg)
     assert [r["verdict"] for r in rows] == ["UNREADABLE"]
@@ -172,16 +195,24 @@ def test_wrong_shaped_playtest_evidence_survives(tmp_path):
     of the collector and take every other suite's row with it."""
     pt = tmp_path / "pt" / "suite-weird"
     pt.mkdir(parents=True)
-    (pt / "playtest-compare.json").write_text(json.dumps({
-        "compared": True,
-        "stock": {"summary": ["not", "a", "map"], "wall": "12 min"},
-        "zdtd": 7,
-        "cases": ["not-a-case", {"stock": "PASS", "zdtd": {"status": "FAIL"}}],
-        "findings": {"not": "a list"},
-    }), encoding="utf-8")
-    _write(tmp_path / "pt" / "suite-clean" / "playtest-compare.json",
-           _playtest_compare(5, 5, [{"case": "c1", "stock": {"status": "PASS"},
-                                     "zdtd": {"status": "PASS"}}]))
+    (pt / "playtest-compare.json").write_text(
+        json.dumps(
+            {
+                "compared": True,
+                "stock": {"summary": ["not", "a", "map"], "wall": "12 min"},
+                "zdtd": 7,
+                "cases": ["not-a-case", {"stock": "PASS", "zdtd": {"status": "FAIL"}}],
+                "findings": {"not": "a list"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write(
+        tmp_path / "pt" / "suite-clean" / "playtest-compare.json",
+        _playtest_compare(
+            5, 5, [{"case": "c1", "stock": {"status": "PASS"}, "zdtd": {"status": "PASS"}}]
+        ),
+    )
 
     rows = collect_playtest(tmp_path / "pt")
     by_id = {r["id"]: r for r in rows}
@@ -200,16 +231,26 @@ def test_regeneration_refuses_to_drop_playtest_suites(tmp_path, monkeypatch, cap
     out = tmp_path / "out"
     out.mkdir()
     _write(out / "scen-clean" / "diff.json", {"compared": True, "findings": []})
-    committed = [{"tool": "playtest", "id": "smoke", "verdict": "CLEAN"},
-                 {"tool": "playtest", "id": "soak_long", "verdict": "DELTAS"}]
+    committed = [
+        {"tool": "playtest", "id": "smoke", "verdict": "CLEAN"},
+        {"tool": "playtest", "id": "soak_long", "verdict": "DELTAS"},
+    ]
     (out / "CONSOLIDATED.json").write_text(json.dumps(committed), encoding="utf-8")
     before = (out / "CONSOLIDATED.json").read_text(encoding="utf-8")
 
     assert playtest_suites_in_ledger(out) == ["smoke", "soak_long"]
 
-    monkeypatch.setattr(sys, "argv", [
-        "consolidated_report.py", "--out", str(out),
-        "--playtest-root", str(tmp_path / "absent-sibling")])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "consolidated_report.py",
+            "--out",
+            str(out),
+            "--playtest-root",
+            str(tmp_path / "absent-sibling"),
+        ],
+    )
     assert main() == 1
 
     err = capsys.readouterr().err
@@ -226,9 +267,17 @@ def test_missing_playtest_root_warns_when_nothing_is_at_stake(tmp_path, monkeypa
     out.mkdir()
     _write(out / "scen-clean" / "diff.json", {"compared": True, "findings": []})
 
-    monkeypatch.setattr(sys, "argv", [
-        "consolidated_report.py", "--out", str(out),
-        "--playtest-root", str(tmp_path / "absent-sibling")])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "consolidated_report.py",
+            "--out",
+            str(out),
+            "--playtest-root",
+            str(tmp_path / "absent-sibling"),
+        ],
+    )
     assert main() == 0
 
     assert "loadgen scenarios only" in capsys.readouterr().err
@@ -250,5 +299,4 @@ def test_compare_verify_prints_every_verdict_the_report_can_emit():
     awk_lines = [ln for ln in makefile.splitlines() if "v==" in ln]
     assert awk_lines, "the compare-verify verdict filter is gone from the Makefile"
     for verdict in VERDICT_ORDER:
-        assert f'v=="{verdict}"' in makefile, (
-            f"make compare-verify never prints a {verdict} row")
+        assert f'v=="{verdict}"' in makefile, f"make compare-verify never prints a {verdict} row"

@@ -37,10 +37,15 @@ def _surface(world: str, game: str) -> dict:
     return {
         "sut": "stock",
         "join": {"pass": 1, "fail": 0, "firstPass": PASS_LINE},
-        "log": {"severity": {"INF": 3, "ERR": 1}, "exec": 0,
-                "boot": {"world=": f"createWorld: {world}\u001b[0m"}},
-        "telnet": {"banner": {"Server port": "26900", "World": world,
-                              "Game name": game}, "players": {"count": 1}},
+        "log": {
+            "severity": {"INF": 3, "ERR": 1},
+            "exec": 0,
+            "boot": {"world=": f"createWorld: {world}\u001b[0m"},
+        },
+        "telnet": {
+            "banner": {"Server port": "26900", "World": world, "Game name": game},
+            "players": {"count": 1},
+        },
         "saves": {"files": {"main.ttw": 4096}, "count": 1, "totalBytes": 4096},
     }
 
@@ -50,12 +55,17 @@ def _report(tmp_path: Path) -> str:
     for side in ("stock", "zdtd"):
         d = scenario / side
         d.mkdir(parents=True)
-        (d / "surface.json").write_text(
-            json.dumps(_surface(WORLD, GAME)), encoding="utf-8")
+        (d / "surface.json").write_text(json.dumps(_surface(WORLD, GAME)), encoding="utf-8")
     r = subprocess.run(
         [sys.executable, str(TOOLS / "sut_report.py"), str(scenario)],
-        cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=60, check=False)
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
     assert r.returncode == 0, r.stderr
     return (scenario / "REPORT.md").read_text(encoding="utf-8")
 
@@ -135,8 +145,7 @@ def test_code_span_fence_outgrows_a_backtick_run() -> None:
 
 
 def test_transcript_pseudonym_folds_normalization_forms() -> None:
-    bracket = ("[type=EntityPlayer, name={}, id=1], "
-               "deaths=0, pos=(1.0, 2.0, 3.0)\n")
+    bracket = "[type=EntityPlayer, name={}, id=1], deaths=0, pos=(1.0, 2.0, 3.0)\n"
     text = bracket.format(NFD_NAME) + bracket.format(NFC_NAME)
     out = sut_telnet.redact_identities(text)
     assert out.count("player-1") == 2
