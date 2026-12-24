@@ -65,7 +65,7 @@ HOSTILE: list[Any] = [
     0,
     -1,
     2**63,
-    -2**63,
+    -(2**63),
     1.5,
     float("nan"),
     float("inf"),
@@ -115,8 +115,15 @@ def _mutated(rng: random.Random) -> tuple[Any, dict[str, Any], dict[str, Any]]:
 
 
 def _assert_scenario(scenario: dict[str, Any]) -> None:
-    assert set(scenario) == {"wallS", "joinsPass", "joinsFail", "statsUnreadable",
-                             "hostLoad", "bench", "apm"}
+    assert set(scenario) == {
+        "wallS",
+        "joinsPass",
+        "joinsFail",
+        "statsUnreadable",
+        "hostLoad",
+        "bench",
+        "apm",
+    }
     # A stats.json that is not a JSON object is a degraded lap by contract, so
     # the flag is free to be set; the cells must be sound either way.
     assert isinstance(scenario["statsUnreadable"], bool)
@@ -125,26 +132,32 @@ def _assert_scenario(scenario: dict[str, Any]) -> None:
     assert wall is None or (isinstance(wall, float) and math.isfinite(wall) and wall >= 0.0)
     for key in ("joinsPass", "joinsFail"):
         count = scenario[key]
-        assert count is None or (isinstance(count, int) and not isinstance(count, bool)
-                                 and count >= 0)
+        assert count is None or (
+            isinstance(count, int) and not isinstance(count, bool) and count >= 0
+        )
 
     # Every one of these lands in a markdown row unescaped, so a value that
     # kept a line break or a pipe would forge report rows.
     for key in ("hostLoad", "apm"):
         cell = scenario[key]
         assert isinstance(cell, str) and cell, f"{key} is not a renderable cell: {cell!r}"
-        assert "\n" not in cell and "\r" not in cell and "|" not in cell, \
+        assert "\n" not in cell and "\r" not in cell and "|" not in cell, (
             f"{key} carries a row separator: {cell!r}"
+        )
 
     bench = scenario["bench"]
     assert isinstance(bench, dict)
     if bench:
-        assert set(bench) == {"windowStartMs", "windowEndMs", "actionsPerSec",
-                              "activeMin", "activeMax"}
+        assert set(bench) == {
+            "windowStartMs",
+            "windowEndMs",
+            "actionsPerSec",
+            "activeMin",
+            "activeMax",
+        }
         assert isinstance(bench["windowStartMs"], int)
         assert isinstance(bench["windowEndMs"], int)
-        assert isinstance(bench["actionsPerSec"], float) and math.isfinite(
-            bench["actionsPerSec"])
+        assert isinstance(bench["actionsPerSec"], float) and math.isfinite(bench["actionsPerSec"])
         for key in ("activeMin", "activeMax"):
             cell = bench[key]
             assert isinstance(cell, str) and cell
@@ -169,8 +182,9 @@ def _assert_table_rows(md: str, scenario_count: int) -> None:
     """One rendered row per scenario, and no row forged by a cell value."""
     header = "| lap | scenario | joins pass/fail | wall (s) | hostLoad |"
     body = md.split("## Per-lap scenario rows", 1)[1].split("## Repeatability", 1)[0]
-    rows = [line for line in body.splitlines()
-            if line.startswith("|") and not set(line) <= set("|- ")]
+    rows = [
+        line for line in body.splitlines() if line.startswith("|") and not set(line) <= set("|- ")
+    ]
     assert len(rows) == scenario_count + 1, f"rendered {len(rows)} rows, want {scenario_count + 1}"
     assert rows[0].startswith(header)
     assert len({row.count("|") for row in rows}) == 1, "a row has a different cell count"
@@ -199,7 +213,8 @@ def test_evidence_fuzz_only_contracted_shapes_escape(tmp_path: Path, seed: int) 
         # The persistence boundary this parser crosses: what load_lap read is
         # what render_md must put on one line per scenario.
         _assert_table_rows(
-            bench_report.render_md([("lap1", {"scenarios": scenarios})]), len(scenarios))
+            bench_report.render_md([("lap1", {"scenarios": scenarios})]), len(scenarios)
+        )
 
 
 def test_apm_summary_fuzz_keeps_every_cell_formattable(tmp_path: Path) -> None:
@@ -212,7 +227,8 @@ def test_apm_summary_fuzz_keeps_every_cell_formattable(tmp_path: Path) -> None:
         _write(run_dir, "apm/session_1/summary.json", apm)
         (run_dir / "apm.log").write_text(
             "finalized\n>> lag diagnosis: {" + rng.choice(["", "a\nb", "x" * 500]) + "}\n",
-            encoding="utf-8")
+            encoding="utf-8",
+        )
 
         summary = bench_report.apm_summary(run_dir)
         _assert_apm(summary)
@@ -227,10 +243,20 @@ def test_iso_delta_is_never_negative_and_never_raises() -> None:
     step, and it must read as n/a rather than as a number that then drives the
     repeatability verdict."""
     rng = random.Random(0x150E)
-    stamps = ["2026-08-12T00:00:04.123456Z", "2026-08-12T00:01:04.123456Z",
-              "2026-08-11T23:59:00.000000Z", "", "not-a-stamp", "2026-13-45T99:99:99",
-              "2026-08-12T00:00:04", "2026-08-12T00:00:04+05:00", "1970-01-01T00:00:00Z",
-              "9999-12-31T23:59:59Z", "\x00", "2026-08-12T00:00:04.123456Z\n"]
+    stamps = [
+        "2026-08-12T00:00:04.123456Z",
+        "2026-08-12T00:01:04.123456Z",
+        "2026-08-11T23:59:00.000000Z",
+        "",
+        "not-a-stamp",
+        "2026-13-45T99:99:99",
+        "2026-08-12T00:00:04",
+        "2026-08-12T00:00:04+05:00",
+        "1970-01-01T00:00:00Z",
+        "9999-12-31T23:59:59Z",
+        "\x00",
+        "2026-08-12T00:00:04.123456Z\n",
+    ]
     for _ in range(2000):
         a = rng.choice(stamps + HOSTILE)
         b = rng.choice(stamps + HOSTILE)

@@ -204,9 +204,7 @@ def test_realearth_default_port_tracks_height_test_server():
     """
     import re
 
-    cfg = (REALEARTH_ROOT / "scripts" / "serverconfig_height_test.xml").read_text(
-        encoding="utf-8"
-    )
+    cfg = (REALEARTH_ROOT / "scripts" / "serverconfig_height_test.xml").read_text(encoding="utf-8")
     m = re.search(r'name="ServerPort" value="(\d+)"', cfg)
     assert m, "ServerPort missing from height-test serverconfig"
     server_port = int(m.group(1))

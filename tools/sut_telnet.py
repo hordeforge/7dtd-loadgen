@@ -65,7 +65,8 @@ BARE_FIELD = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 # session: the address is the connecting player's, and the port is the
 # session's.
 CLIENT_ADDRESS = re.compile(
-    r"^(\S+ \S+ (?:INF|WRN|DBG) .*LiteNetLib: (?:[^ ]+: )*Client (?:dis)?connect from: )\S+")
+    r"^(\S+ \S+ (?:INF|WRN|DBG) .*LiteNetLib: (?:[^ ]+: )*Client (?:dis)?connect from: )\S+"
+)
 # Platform account ids printed bare (a ban line, a command echo):
 # SteamID64 is 17 digits starting 76561, EOS id is 32 hex starting 0002.
 PLATFORM_ID = re.compile(r"\b(?:76561\d{12}|0002[0-9a-fA-F]{28})\b")
@@ -96,7 +97,8 @@ LEADING_DECORATION = re.compile(
     r"\A(?:\x1b\[[0-?]*[ -/]*[@-~]"
     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
     r"|[\x00-\x09\x0b-\x20\x7f]"
-    r"|\x1b)*")
+    r"|\x1b)*"
+)
 REDACTED = "redacted"
 
 
@@ -117,8 +119,9 @@ def _bracket_name_span(line: str) -> tuple[int, int] | None:
     if key < 0:
         return None
     start = key + len(BRACKET_NAME_KEY)
-    ends = [at for at in (line.rfind(BRACKET_TERMINATOR, start),
-                          line.rfind("]", start)) if at > start]
+    ends = [
+        at for at in (line.rfind(BRACKET_TERMINATOR, start), line.rfind("]", start)) if at > start
+    ]
     return (start, min(ends) if ends else len(line))
 
 
@@ -145,6 +148,7 @@ def _row_name_span(line: str) -> tuple[int, int] | None:
         return None
     return (start, end)
 
+
 # Console verbs whose second execution changes the world in a way the first
 # did not: they create entities, grant progress, evict or ban players, move the
 # clock, or write the save. This driver is a health probe and a snapshot
@@ -159,11 +163,33 @@ def _row_name_span(line: str) -> tuple[int, int] | None:
 # issues passed a guard meant to stop them. A verb absent from this set is
 # treated as world-changing rather than safe: the cost of a refused probe is
 # one --allow-mutating flag, the cost of an allowed one is a doubled world.
-MUTATING_VERBS = frozenset({
-    "addxp", "ban", "cexec", "cm", "cmds", "es", "exec", "give", "giveitem",
-    "givexp", "giveself", "kick", "kickall", "kill", "remove", "save",
-    "shutdown", "spawnentity", "spawnscouts", "teleport", "time", "tp", "unban",
-})
+MUTATING_VERBS = frozenset(
+    {
+        "addxp",
+        "ban",
+        "cexec",
+        "cm",
+        "cmds",
+        "es",
+        "exec",
+        "give",
+        "giveitem",
+        "givexp",
+        "giveself",
+        "kick",
+        "kickall",
+        "kill",
+        "remove",
+        "save",
+        "shutdown",
+        "spawnentity",
+        "spawnscouts",
+        "teleport",
+        "time",
+        "tp",
+        "unban",
+    }
+)
 
 
 def mutating_command(cmd: str) -> bool:
@@ -202,7 +228,7 @@ def _redact_field(field: str, alias: Callable[[str], str]) -> str:
         closing = value.rfind("'")
         if closing >= 0:
             value = value[:closing]
-        return f"{key}='{_identity_value(key, value, alias)}'" + field[quoted.end():]
+        return f"{key}='{_identity_value(key, value, alias)}'" + field[quoted.end() :]
 
     bare = BARE_FIELD.match(field)
     if bare is None or bare.group(2).lower() not in IDENTITY_FIELDS:
@@ -210,14 +236,15 @@ def _redact_field(field: str, alias: Callable[[str], str]) -> str:
     value = bare.group(3)
     # The line break a splitlines() line carries is part of the field string,
     # and dropping it welds two console records into one transcript line.
-    trailing = value[len(value.rstrip()):]
+    trailing = value[len(value.rstrip()) :]
     value = value.rstrip()
     if not value:
         # Nothing to drop: the console printed the key with no value, and
         # inventing a pseudonym here would report a player the line never named.
         return field
-    return (f"{bare.group(1)}{bare.group(2)}="
-            f"{_identity_value(bare.group(2), value, alias)}{trailing}")
+    return (
+        f"{bare.group(1)}{bare.group(2)}={_identity_value(bare.group(2), value, alias)}{trailing}"
+    )
 
 
 def _identity_value(key: str, value: str, alias: Callable[[str], str]) -> str:
@@ -235,7 +262,7 @@ def _redact_fields(line: str, alias: Callable[[str], str]) -> str:
     out = []
     at = 0
     for separator in FIELD_START.finditer(line):
-        out.append(_redact_field(line[at:separator.start()], alias))
+        out.append(_redact_field(line[at : separator.start()], alias))
         out.append(separator.group(1))
         at = separator.end()
     out.append(_redact_field(line[at:], alias))
@@ -311,30 +338,39 @@ def resolve_password() -> str | None:
     --password flag: argv is world-readable in the process table, which is the
     same rule that keeps LOADGEN_KEY / LOADGEN_TELNET_PASSWORD out of
     run_loadgen.sh argv."""
-    return (
-        os.environ.get("LOADGEN_TELNET_PASSWORD")
-        or os.environ.get("SEVENDTD_TELNET_PASSWORD")
-    )
+    return os.environ.get("LOADGEN_TELNET_PASSWORD") or os.environ.get("SEVENDTD_TELNET_PASSWORD")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("host", help="dedicated console host")
     ap.add_argument("port", type=int, help="dedicated console port (telnet port)")
-    ap.add_argument("--commands", default="gettime,listents,listplayers",
-                    help="comma-separated commands to run after connect")
+    ap.add_argument(
+        "--commands",
+        default="gettime,listents,listplayers",
+        help="comma-separated commands to run after connect",
+    )
     ap.add_argument("--out", default="-", help="transcript path ('-' = stdout)")
-    ap.add_argument("--settle-ms", type=int, default=1500,
-                    help="read settle time after each command")
-    ap.add_argument("--tail-sleep", type=float, default=0.0,
-                    help="extra sleep before the LAST command (widens the interval "
-                         "between two repeated commands, e.g. gettime, so rate "
-                         "measurements are not quantized to whole game-minutes)")
-    ap.add_argument("--allow-mutating", action="store_true",
-                    help="permit world-changing console commands (spawnentity, "
-                         "givexp, kick, save, time, ...); refused by default "
-                         "because this driver re-runs as a health probe")
+    ap.add_argument(
+        "--settle-ms", type=int, default=1500, help="read settle time after each command"
+    )
+    ap.add_argument(
+        "--tail-sleep",
+        type=float,
+        default=0.0,
+        help="extra sleep before the LAST command (widens the interval "
+        "between two repeated commands, e.g. gettime, so rate "
+        "measurements are not quantized to whole game-minutes)",
+    )
+    ap.add_argument(
+        "--allow-mutating",
+        action="store_true",
+        help="permit world-changing console commands (spawnentity, "
+        "givexp, kick, save, time, ...); refused by default "
+        "because this driver re-runs as a health probe",
+    )
     args = ap.parse_args()
 
     cmds = [c.strip() for c in args.commands.split(",") if c.strip()]
@@ -342,10 +378,12 @@ def main() -> int:
     if refused and not args.allow_mutating:
         # Refused before the socket opens: a rejected run has not yet put one
         # copy of the command on the server.
-        print(f"sut_telnet: refusing world-changing commands {refused}; "
-              "pass --allow-mutating if the run really means to apply them "
-              "(this driver is a health probe and repeats on every probe)",
-              file=sys.stderr)
+        print(
+            f"sut_telnet: refusing world-changing commands {refused}; "
+            "pass --allow-mutating if the run really means to apply them "
+            "(this driver is a health probe and repeats on every probe)",
+            file=sys.stderr,
+        )
         return 2
 
     password = resolve_password()

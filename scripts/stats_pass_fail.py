@@ -28,9 +28,11 @@ def main() -> int:
         # missing/corrupt stats.json masquerade as a measured all-fail run once
         # callers embed the numbers in run-meta.json and lap summaries. Keep the
         # stdout + exit-code contract unchanged; say why the fallback fired.
-        print(f"stats_pass_fail: no join counts from {sys.argv[1]} "
-              f"({e.__class__.__name__}: {e}); falling back to 0 0",
-              file=sys.stderr)
+        print(
+            f"stats_pass_fail: no join counts from {sys.argv[1]} "
+            f"({e.__class__.__name__}: {e}); falling back to 0 0",
+            file=sys.stderr,
+        )
         counts = (0, 0)
     print(counts[0], counts[1])
     return 0

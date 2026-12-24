@@ -56,6 +56,7 @@ def _file_size(path: str) -> int | None:
     except OSError:
         return None
 
+
 ENTITY_ROW = re.compile(
     r"^\s*(\d+)\. id=(\d+), (.+?), pos=.*\blifetime=\S+, remote=\S+, dead=(True|False)"
 )
@@ -66,8 +67,14 @@ BRACKET_TYPE = re.compile(r"^\[type=([^,\]]+)")
 PLAYER_ROW = re.compile(r"^\s*(\d+)\. id=(\d+), (.+?), pos=.*\bdeaths=\d+")
 TOTAL_ROW = re.compile(r"^Total of (\d+) in the game", re.MULTILINE)
 GAMESTAT_LOG = re.compile(r"GameStat\.(\w+) = (\S+)")
-BOOT_KEYS = ("createWorld", "GameState =", "Loading world", "GameStat.", "GamePref.",
-             "StartGame done")
+BOOT_KEYS = (
+    "createWorld",
+    "GameState =",
+    "Loading world",
+    "GameStat.",
+    "GamePref.",
+    "StartGame done",
+)
 # The harness's own snapshot telnet sessions close without a clean telnet
 # negotiation, and stock logs an ERR + EXC twin per close. Deterministic per
 # run, so they are counted separately as harness noise, not compared ERR/EXC
@@ -136,14 +143,24 @@ def log_categories(path, sut):
                         severity["ERR"] = severity.get("ERR", 0) + 1
                     else:
                         severity["INF"] = severity.get("INF", 0) + 1
-                    for key in ("config port=", "dtm=", "quests=", "listen=",
-                                "game=", "world=", "map=", "save="):
+                    for key in (
+                        "config port=",
+                        "dtm=",
+                        "quests=",
+                        "listen=",
+                        "game=",
+                        "world=",
+                        "map=",
+                        "save=",
+                    ):
                         if key in line and key not in boot_lines:
                             boot_lines[key] = line[:140]
                 elif "error:" in line.lower() or "[ERROR]" in line:
                     severity["ERR"] = severity.get("ERR", 0) + 1
-    out = {"severity": severity,
-           "boot": {k: HOME_DIR.sub(r"\1<user>", v) for k, v in boot_lines.items()}}
+    out = {
+        "severity": severity,
+        "boot": {k: HOME_DIR.sub(r"\1<user>", v) for k, v in boot_lines.items()},
+    }
     if sut == "stock":
         out["exec"] = exec_cmds
         if telnet_close_errors:
@@ -164,15 +181,22 @@ def telnet_snapshot(run_dir):
     if not os.path.exists(p):
         # Every entity/day/clock axis comes from this transcript, so its absence
         # is a named gap in the comparison, not an empty result.
-        print(f"WARNING: no telnet transcript at {p}; the telnet axis is missing",
-              file=sys.stderr)
+        print(f"WARNING: no telnet transcript at {p}; the telnet axis is missing", file=sys.stderr)
         return None
     with open(p, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
     day = re.search(r"Day (\d+), (\d+):(\d+)", text)
     banner = {}
-    for key in ("Server IP", "Server port", "Max players", "Game mode", "World",
-                "Game name", "Difficulty", "Server version"):
+    for key in (
+        "Server IP",
+        "Server port",
+        "Max players",
+        "Game mode",
+        "World",
+        "Game name",
+        "Difficulty",
+        "Server version",
+    ):
         # The gap after the key must stay on the line: \s spans newlines, so a
         # "Server IP:" with no value would pull the next console line (an
         # entity or player row) into a kept report cell.
@@ -193,9 +217,13 @@ def telnet_snapshot(run_dir):
             if m:
                 name = m.group(3)
                 bm = BRACKET_TYPE.match(name)
-                entities.append({"id": int(m.group(2)),
-                                 "name": bm.group(1) if bm else name,
-                                 "dead": m.group(4) == "True"})
+                entities.append(
+                    {
+                        "id": int(m.group(2)),
+                        "name": bm.group(1) if bm else name,
+                        "dead": m.group(4) == "True",
+                    }
+                )
         elif "deaths=" in line and "pos=" in line:
             m = PLAYER_ROW.match(line)
             if m:
@@ -219,7 +247,7 @@ def telnet_snapshot(run_dir):
     # whole-second UTC stamps.
     readings = []
     for m in re.finditer(r"^# ts=(\S+)(?: mono=(\d+))? cmd=gettime$", text, re.MULTILINE):
-        tail = text[m.end():]
+        tail = text[m.end() :]
         tail = tail.split("# ts=", 1)[0]
         dm = re.search(r"Day (\d+), (\d+):(\d+)", tail)
         if dm:
@@ -270,10 +298,12 @@ def telnet_snapshot(run_dir):
     return {
         "day": list(day.groups()) if day else None,
         "banner": banner,
-        "entities": {"count": len(entities),
-                     "alive": sum(1 for e in entities if not e["dead"]),
-                     "dead": sum(1 for e in entities if e["dead"]),
-                     "types": types},
+        "entities": {
+            "count": len(entities),
+            "alive": sum(1 for e in entities if not e["dead"]),
+            "dead": sum(1 for e in entities if e["dead"]),
+            "types": types,
+        },
         "players": {"count": player_count},
         "gamestats": gamestats,
         "clockRateGameMinPerRealSec": rate,
@@ -337,8 +367,11 @@ def save_inventory(run_dir, sut):
             if os.path.isdir(region):
                 region_file_count = len(os.listdir(region))
     keys = sorted(files)
-    out = {"count": len(keys), "totalBytes": sum(files[k] for k in keys),
-           "files": {k: files[k] for k in keys[:80]}}
+    out = {
+        "count": len(keys),
+        "totalBytes": sum(files[k] for k in keys),
+        "files": {k: files[k] for k in keys[:80]},
+    }
     if region_file_count is not None:
         out["regionFileCount"] = region_file_count
     return out
@@ -361,8 +394,16 @@ def zdtd_apm_summary(path):
     if not last:
         return None
     out = {}
-    for k in ("ticks", "net_packets_in", "net_packets_out", "join_ok", "join_fail",
-              "tick_overruns", "phase_rejects", "chunk_flush_written"):
+    for k in (
+        "ticks",
+        "net_packets_in",
+        "net_packets_out",
+        "join_ok",
+        "join_fail",
+        "tick_overruns",
+        "phase_rejects",
+        "chunk_flush_written",
+    ):
         if k in last.get("counters", {}):
             out[k] = last["counters"][k]
     tt = last.get("sections", {}).get("tick_total", {})
@@ -382,7 +423,8 @@ def stock_apm_summary(run_dir):
     if not os.path.isdir(apm_root):
         return None
     sessions = sorted(
-        d for d in os.listdir(apm_root)
+        d
+        for d in os.listdir(apm_root)
         if os.path.isdir(os.path.join(apm_root, d)) and d.startswith("session_")
     )
     if not sessions:
@@ -394,8 +436,11 @@ def stock_apm_summary(run_dir):
         with open(p, encoding="utf-8") as fh:
             s = json.load(fh)
     except (ValueError, OSError) as e:
-        print(f"WARNING: stock apm summary unreadable {p}: "
-              f"{e.__class__.__name__}: {e}; cost axis omitted", file=sys.stderr)
+        print(
+            f"WARNING: stock apm summary unreadable {p}: "
+            f"{e.__class__.__name__}: {e}; cost axis omitted",
+            file=sys.stderr,
+        )
         return None
     out = {"session": sessions[-1]}
     # The session summary is written by 7dtd-server-apm and a run killed
@@ -444,8 +489,11 @@ def run_meta(run_dir):
         # Provenance is what makes a comparison auditable. A silent None here
         # renders a REPORT.md with no "what was under test" line, which reads as
         # a run without metadata rather than a run whose metadata was lost.
-        print(f"WARNING: run metadata unreadable {p}: "
-              f"{e.__class__.__name__}: {e}; provenance omitted", file=sys.stderr)
+        print(
+            f"WARNING: run metadata unreadable {p}: "
+            f"{e.__class__.__name__}: {e}; provenance omitted",
+            file=sys.stderr,
+        )
         return None
 
 
@@ -463,8 +511,7 @@ def main():
     # produced a full, plausible surface with empty counts: a silent wrong
     # comparison is worse than a refused one.
     if sut not in SUTS:
-        print(f"ERROR: unknown sut {sut!r}; expected one of {', '.join(SUTS)}",
-              file=sys.stderr)
+        print(f"ERROR: unknown sut {sut!r}; expected one of {', '.join(SUTS)}", file=sys.stderr)
         return 2
     # A missing run dir means the premise of the capture is broken, not that
     # this run has no data: every axis would come back {"missing": true} and
@@ -478,8 +525,10 @@ def main():
         # An unreadable run dir (a permission or vanished-path fault) would
         # otherwise end as a traceback with no surface written and no exit code
         # the harness can read.
-        print(f"ERROR: reading run dir {run_dir} for sut {sut}: "
-              f"{e.__class__.__name__}: {e}", file=sys.stderr)
+        print(
+            f"ERROR: reading run dir {run_dir} for sut {sut}: {e.__class__.__name__}: {e}",
+            file=sys.stderr,
+        )
         return 2
 
 

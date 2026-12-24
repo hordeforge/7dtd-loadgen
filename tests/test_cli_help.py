@@ -31,9 +31,14 @@ HAND_ROLLED = [
 
 def _run(script: str, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(ROOT / script), *args], cwd=str(ROOT),
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=60, check=False,
+        [sys.executable, str(ROOT / script), *args],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
     )
 
 
@@ -81,9 +86,14 @@ SHELL_LANES = [
 
 def _run_shell(script: str, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(ROOT / script), *args], cwd=str(ROOT),
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=60, check=False,
+        ["bash", str(ROOT / script), *args],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
     )
 
 
@@ -110,4 +120,3 @@ def test_shell_lane_value_flag_without_a_value_is_a_usage_error(script: str) -> 
     assert r.returncode == 2, r.stderr
     assert r.stdout == ""
     assert "unbound variable" not in r.stderr
-

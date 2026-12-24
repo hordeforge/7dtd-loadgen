@@ -172,8 +172,7 @@ def test_an_entity_row_name_is_not_a_player_name():
     # its terminator. An entity row's name is a class name, and pseudonymizing
     # it would report players the console never listed.
     out = sut_telnet.redact_identities(
-        "2. id=173, zombieBoe, pos=(1, 2, 3), lifetime=float.Max, "
-        "remote=False, dead=False\n"
+        "2. id=173, zombieBoe, pos=(1, 2, 3), lifetime=float.Max, remote=False, dead=False\n"
     )
     assert "zombieBoe" in out and "player-" not in out
 
@@ -191,14 +190,29 @@ def test_bare_platform_ids_are_dropped():
 
 
 def test_read_commands_are_not_mutating():
-    for cmd in ("gettime", "getgamestat", "listents", "listplayers", "apm dump",
-                "GETTIME", "  listplayers  "):
+    for cmd in (
+        "gettime",
+        "getgamestat",
+        "listents",
+        "listplayers",
+        "apm dump",
+        "GETTIME",
+        "  listplayers  ",
+    ):
         assert not sut_telnet.mutating_command(cmd), cmd
 
 
 def test_world_changing_commands_are_mutating():
-    for cmd in ("spawnentity 12 zombieBoe", "givexp 12 5000000", "kickall",
-                "kick Steve", "KICKALL", "save", "time 1 0", "ban 7656119 10 Steve"):
+    for cmd in (
+        "spawnentity 12 zombieBoe",
+        "givexp 12 5000000",
+        "kickall",
+        "kick Steve",
+        "KICKALL",
+        "save",
+        "time 1 0",
+        "ban 7656119 10 Steve",
+    ):
         assert sut_telnet.mutating_command(cmd), cmd
 
 
@@ -207,8 +221,12 @@ def test_the_clients_own_console_traffic_is_refused():
     probe re-runs the client's own world-changing traffic. The per-life
     dynamite grant and the pressure wave's scout spawn are both world-changing
     and both were absent from the list."""
-    for cmd in ("give 12 thrownDynamite 3", "spawnscouts 12", "es benchgod on",
-                "giveitem 12 thrownDynamite 3"):
+    for cmd in (
+        "give 12 thrownDynamite 3",
+        "spawnscouts 12",
+        "es benchgod on",
+        "giveitem 12 thrownDynamite 3",
+    ):
         assert sut_telnet.mutating_command(cmd), cmd
 
 
@@ -217,8 +235,11 @@ def test_mutating_command_is_refused_before_the_socket_opens(capsys, monkeypatch
         raise AssertionError("console was opened for a refused command")
 
     monkeypatch.setattr(sut_telnet.socket, "create_connection", _boom)
-    monkeypatch.setattr(sys, "argv", ["sut_telnet", "127.0.0.1", "8081",
-                                      "--commands", "gettime,spawnentity 12 zombieBoe"])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["sut_telnet", "127.0.0.1", "8081", "--commands", "gettime,spawnentity 12 zombieBoe"],
+    )
     assert sut_telnet.main() == 2
     assert "refusing world-changing commands" in capsys.readouterr().err
 
@@ -227,16 +248,31 @@ def test_allow_mutating_opts_in(monkeypatch, capsys):
     sent: list[str] = []
 
     class FakeSock:
-        def settimeout(self, _timeout): pass
-        def sendall(self, data): sent.append(data.decode())
-        def close(self): pass
+        def settimeout(self, _timeout):
+            pass
 
-    monkeypatch.setattr(sut_telnet.socket, "create_connection",
-                        lambda *_a, **_k: FakeSock())
+        def sendall(self, data):
+            sent.append(data.decode())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sut_telnet.socket, "create_connection", lambda *_a, **_k: FakeSock())
     monkeypatch.setattr(sut_telnet, "drain", lambda _sock, _deadline: b"banner")
-    monkeypatch.setattr(sys, "argv", ["sut_telnet", "127.0.0.1", "8081",
-                                      "--commands", "spawnentity 12 zombieBoe",
-                                      "--allow-mutating", "--settle-ms", "0"])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sut_telnet",
+            "127.0.0.1",
+            "8081",
+            "--commands",
+            "spawnentity 12 zombieBoe",
+            "--allow-mutating",
+            "--settle-ms",
+            "0",
+        ],
+    )
     assert sut_telnet.main() == 0
     assert "spawnentity 12 zombieBoe\n" in sent
     capsys.readouterr()

@@ -45,8 +45,14 @@ def _profile_startup(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     child_env = dict(os.environ, **env)
     return subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "bloodmoon_profile.py")],
-        cwd=str(ROOT), env=child_env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=60, check=False,
+        cwd=str(ROOT),
+        env=child_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
     )
 
 

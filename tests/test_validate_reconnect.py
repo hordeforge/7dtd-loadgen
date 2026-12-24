@@ -62,6 +62,7 @@ def test_missing_ss_reports_the_port_as_still_bound(monkeypatch, capsys):
     the old server still holds it, and the restart then races the old process
     onto the same port: the reconnect check would validate a session whose
     server never went down."""
+
     def boom(*_a, **_kw):
         raise OSError("ss: command not found")
 
@@ -90,8 +91,10 @@ def test_the_protocol_is_the_one_asked_for(monkeypatch):
 
 def test_a_bound_port_is_reported_bound_and_a_free_one_free(monkeypatch):
     class _R:
-        stdout = ("udp   UNCONN 0 0 127.0.0.1:26900 0.0.0.0:*\n"
-                  "tcp   LISTEN 0 128 127.0.0.1:8081 0.0.0.0:*\n")
+        stdout = (
+            "udp   UNCONN 0 0 127.0.0.1:26900 0.0.0.0:*\n"
+            "tcp   LISTEN 0 128 127.0.0.1:8081 0.0.0.0:*\n"
+        )
 
     monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: _R())
     assert vr._listening(26900, "u") is True
@@ -117,6 +120,7 @@ def test_telnet_ready_gives_up_on_a_closed_port(monkeypatch):
     """A server that never opens telnet must fail loudly after the budget, not
     hang: the whole run keys off this before it restarts anything."""
     monkeypatch.setattr(vr.time, "sleep", lambda *_a: None)
-    monkeypatch.setattr(vr.socket, "create_connection",
-                        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("refused")))
+    monkeypatch.setattr(
+        vr.socket, "create_connection", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("refused"))
+    )
     assert vr.telnet_ready(timeout_s=0.0) is False

@@ -101,8 +101,7 @@ def test_python_sources_import_only_stdlib_and_pytest():
                 if top and top not in stdlib and top not in local:
                     seen.setdefault(top, path.name)
     assert set(seen) <= allowed_third_party, (
-        f"undeclared imports: {seen}; add it to the dev extra and uv.lock, or "
-        "drop the import"
+        f"undeclared imports: {seen}; add it to the dev extra and uv.lock, or drop the import"
     )
 
 

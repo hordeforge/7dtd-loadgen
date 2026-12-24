@@ -22,8 +22,7 @@ TOOL = ROOT / "scripts" / "scenario_env.py"
 # (env bash): a hardcoded /bin/bash misses distros that install it under
 # /usr/local/bin.
 BASH = shutil.which("bash") or "/bin/bash"
-requires_bash = pytest.mark.skipif(
-    shutil.which("bash") is None, reason="bash not on PATH")
+requires_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="bash not on PATH")
 
 # The reader in run_scenario.sh, verbatim. A value is exported, never evaluated.
 READER = """
@@ -37,12 +36,14 @@ printf '%s' "${!2}"
 
 def _catalog(tmp_path: Path, env: dict[str, str]) -> Path:
     doc = {
-        "scenarios": [{
-            "id": "t1",
-            "title": "test",
-            "client": {"mode": "probe"},
-            "server": {"script": "start.sh", "env": env},
-        }],
+        "scenarios": [
+            {
+                "id": "t1",
+                "title": "test",
+                "client": {"mode": "probe"},
+                "server": {"script": "start.sh", "env": env},
+            }
+        ],
     }
     path = tmp_path / "scenarios.json"
     path.write_text(json.dumps(doc), encoding="utf-8")
@@ -52,16 +53,24 @@ def _catalog(tmp_path: Path, env: dict[str, str]) -> Path:
 def _export(catalog: Path, scenario: str = "t1") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(TOOL), "export", str(catalog), scenario],
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=30, check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
     )
 
 
 def _read_back(export_output: str, key: str) -> str:
     r = subprocess.run(
         [BASH, "-c", READER, "reader", export_output, key],
-        capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=30, check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
     )
     assert r.returncode == 0, r.stderr
     return r.stdout
@@ -129,12 +138,15 @@ def _client_catalog(tmp_path: Path, client: dict) -> Path:
     return path
 
 
-@pytest.mark.parametrize("payload", [
-    "127.0.0.1; touch {canary}",
-    "127.0.0.1 $(touch {canary})",
-    "host name",
-    "../../etc",
-])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "127.0.0.1; touch {canary}",
+        "127.0.0.1 $(touch {canary})",
+        "host name",
+        "../../etc",
+    ],
+)
 def test_host_that_could_escape_the_tcp_probe_is_refused(tmp_path, payload):
     # run_scenario.sh opens /dev/tcp/<host>/<port>; a host with separators or
     # whitespace is no longer a host there. The first two carry a canary
@@ -157,10 +169,16 @@ def test_ordinary_host_still_exports(tmp_path):
 
 def test_server_script_outside_scripts_dir_is_refused(tmp_path):
     # run_scenario.sh runs `bash $ROOT/scripts/<script>`; a path escapes it.
-    doc = {"scenarios": [{
-        "id": "t1", "title": "test", "client": {"mode": "probe"},
-        "server": {"script": "../../../tmp/evil.sh"},
-    }]}
+    doc = {
+        "scenarios": [
+            {
+                "id": "t1",
+                "title": "test",
+                "client": {"mode": "probe"},
+                "server": {"script": "../../../tmp/evil.sh"},
+            }
+        ]
+    }
     path = tmp_path / "srv.json"
     path.write_text(json.dumps(doc), encoding="utf-8")
     r = _export(path)

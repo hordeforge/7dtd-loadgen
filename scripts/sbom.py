@@ -67,9 +67,7 @@ def pypi_components(lock: dict[str, Any]) -> list[dict[str, Any]]:
         # per-platform wheels none of this tree ships.
         sdist = package.get("sdist")
         if isinstance(sdist, dict) and sdist["hash"].startswith("sha256:"):
-            component["hashes"] = [
-                {"alg": "SHA-256", "content": sdist["hash"].split(":", 1)[1]}
-            ]
+            component["hashes"] = [{"alg": "SHA-256", "content": sdist["hash"].split(":", 1)[1]}]
         components.append(component)
     return components
 
@@ -107,9 +105,7 @@ def client_packages() -> dict[str, tuple[str, str]]:
     return packages
 
 
-def nuget_components(
-    lock_path: Path, client: dict[str, tuple[str, str]]
-) -> list[dict[str, Any]]:
+def nuget_components(lock_path: Path, client: dict[str, tuple[str, str]]) -> list[dict[str, Any]]:
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
     project = lock_path.parent.name
     components: list[dict[str, Any]] = []

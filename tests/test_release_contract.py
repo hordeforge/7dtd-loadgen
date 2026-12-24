@@ -157,7 +157,6 @@ def test_documented_game_build_matches_the_pin():
     for name in ("README.md", "TODO.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
         assert ctor.search(text), (
-            f"{name} does not mention the pinned GameVersion "
-            f"({release}, {major}, {minor}, {build})"
+            f"{name} does not mention the pinned GameVersion ({release}, {major}, {minor}, {build})"
         )
         assert display in text, f"{name} does not mention the display form '{display}'"

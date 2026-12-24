@@ -23,8 +23,10 @@ import pytest
 def snapshot(monkeypatch):
     """Install a canned APM dump; bloodmoon_profile.snapshot returns {} when
     its own read fails, which is the case this guard exists for."""
+
     def install(doc: dict) -> None:
         monkeypatch.setattr(capacity_sweep.B, "snapshot", lambda: doc)
+
     return install
 
 
@@ -151,5 +153,4 @@ def test_no_break_point_without_a_sustained_run():
     ]
     assert capacity_sweep.sustained_break_at(curve) is None
     assert capacity_sweep.sustained_break_at([]) is None
-    assert capacity_sweep.sustained_break_at(
-        [capacity_sweep.sample_row(40, 61.0, 55.0)]) is None
+    assert capacity_sweep.sustained_break_at([capacity_sweep.sample_row(40, 61.0, 55.0)]) is None
