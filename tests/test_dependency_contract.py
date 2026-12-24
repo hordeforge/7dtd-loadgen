@@ -40,7 +40,11 @@ def test_dev_extras_are_all_invoked_by_the_makefile():
     dev = pyproject()["project"]["optional-dependencies"]["dev"]
     for requirement in sorted(dev):
         tool = re.split(r"[\s<>=!~]", requirement, maxsplit=1)[0]
-        assert re.search(rf"uv run --locked[^\n]*\b{re.escape(tool)}\b", MAKEFILE), (
+        # `uv check` runs the locked ty without naming it.
+        lane = rf"uv run --locked[^\n]*\b{re.escape(tool)}\b"
+        if tool == "ty":
+            lane = r"uv check --locked"
+        assert re.search(lane, MAKEFILE), (
             f"dev extra '{requirement}' is declared but no make lane runs it; "
             "remove it or wire it into a lane"
         )
