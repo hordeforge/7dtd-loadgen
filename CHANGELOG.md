@@ -18,6 +18,7 @@ migration step, and it is filed under **Changed** (a behavior change) or under
 
 - `make lint` type checks with `uv check`, which runs the pinned ty. The
   Python gates need uv 0.14.0 or newer.
+- `make lint` checks Python formatting with `ruff format`.
 
 ## [0.9.0] - 2026-12-21
 
