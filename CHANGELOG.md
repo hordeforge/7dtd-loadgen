@@ -20,6 +20,11 @@ migration step, and it is filed under **Changed** (a behavior change) or under
   Python gates need uv 0.14.0 or newer.
 - `make lint` checks Python formatting with `ruff format`.
 
+### Fixed
+
+- Restore live joins from default builds by pinning the NuGet LiteNetLib
+  fallback to 1.3.5. The 2.1.6 fallback could not connect to stock V3.5.0.
+
 ## [0.9.0] - 2026-12-21
 
 ### Changed

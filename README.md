@@ -575,12 +575,12 @@ rate at 100 % with no disconnects. Logs and hashes are under
 Two harness conditions carried over from the V3.4.0 run. The stock server
 accepts the Local platform only when its `platform.cfg` lists `Local` in
 `serverplatforms`; the shipped file does not, and the server then answers
-`Kicking player (Unsupported client platform: Local)`. The join also needs the
-game's bundled `LiteNetLib.dll`, not the NuGet fallback: `make build` restored
-the fallback and every bot failed with `ConnectionFailed` before a single
-package arrived, while `make build GAME_DIR=<install>` joined on the first
-attempt. Set `LOADGEN_GAME_DIR` for the shell runners, which pass it as
-`GameDir`.
+`Kicking player (Unsupported client platform: Local)`.
+On 2026-12-28, the NuGet LiteNetLib 1.3.5 fallback and the game's bundled DLL
+both received the V3.5.0 package registry and a successful login answer on the
+same local server. The 2.1.6 fallback failed with `ConnectionFailed` before
+receiving any packets. Use `LOADGEN_GAME_DIR` to build against the DLL of
+the server under test.
 
 The post-login package set received by a fresh bot (ConfigFile x42, AuthState,
 IdMapping, WorldSpawnPoints, WorldInfo, WorldAreas, PlayerLoginAnswer,

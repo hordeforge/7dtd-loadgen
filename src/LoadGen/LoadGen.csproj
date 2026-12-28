@@ -26,14 +26,11 @@
       <Private>true</Private>
     </Reference>
   </ItemGroup>
-  <!-- Fallback only (CI / no game install). The dedicated server bundles a 1.x
-       LiteNetLib, and bots built with a 2.x fallback could not join a stock
-       V3.4.0 server (README.md), so a live join needs GameDir. The bracket
-       range is an exact pin: a bare version is a minimum in NuGet, and this
-       project has no packages.lock.json (the game-DLL branch above makes one
-       machine-dependent), so restore would float. -->
+  <!-- Without a game install, stock 7DTD V3.5.0 accepts the 1.3.5 fallback.
+       A build using 2.1.6 fails before receiving any game packets. The
+       bracket range is an exact NuGet pin. -->
   <ItemGroup Condition="!Exists('$(GameManaged)/LiteNetLib.dll')">
-    <PackageReference Include="LiteNetLib" Version="[2.1.6]" />
+    <PackageReference Include="LiteNetLib" Version="[1.3.5]" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="LoadGen.Tests" />

@@ -37,8 +37,8 @@
       },
       "LiteNetLib": {
         "type": "Transitive",
-        "resolved": "2.1.6",
-        "contentHash": "KkNjmcjI9xFqr2w+nnJ0VwQ5+zuOU3Usg5+h28dmhQRTlnBqDRN31Na1etOeMn6awZ365/uTzwZZeNu3+4Ixdw=="
+        "resolved": "1.3.5",
+        "contentHash": "WKJEIdQfLDWFEzdKpLZzwB9Umci/2TWxX6ZZnZHhbJ4Z0c1eccS2pZpgUFcHtEnrUY+H1vOFqxzOrgoQpG6unQ=="
       },
       "Microsoft.CodeCoverage": {
         "type": "Transitive",
@@ -101,7 +101,7 @@
       "7dtd-loadgen": {
         "type": "Project",
         "dependencies": {
-          "LiteNetLib": "[2.1.6, 2.1.6]"
+          "LiteNetLib": "[1.3.5, 1.3.5]"
         }
       }
     }
